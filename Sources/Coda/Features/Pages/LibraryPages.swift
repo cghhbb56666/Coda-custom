@@ -72,7 +72,10 @@ private struct RecentsList: View {
                                    subtitle: provider?.name ?? String(localized: "本地"),
                                    filter: $filter, sort: $sort,
                                    historySource: $selection, historyProviders: providers,
-                                   clear: provider == nil && !records.isEmpty ? { confirmsClear = true } : nil) {
+                                   clear: provider == nil && !records.isEmpty ? { confirmsClear = true } : nil,
+                                   shufflePlay: {
+                                       player.playShuffled(tracks: displayed.map(\.song), source: .none, context: .recents)
+                                   }) {
                     player.play(tracks: displayed.map(\.song), source: .none, context: .recents)
                 }
             }
@@ -233,7 +236,10 @@ private struct CloudList: View {
                                    isUploading: isUploading,
                                    historySource: $selection, historyProviders: providers,
                                    historyAll: (String(localized: "全部云盘"), "icloud.fill",
-                                                String(localized: "云盘来源"), "cloudSourceMenu")) {
+                                                String(localized: "云盘来源"), "cloudSourceMenu"),
+                                   shufflePlay: {
+                                       player.playShuffled(tracks: displayed, source: .cloud, context: .cloud)
+                                   }) {
                     player.play(tracks: displayed, source: .cloud, context: .cloud)
                 }
             }

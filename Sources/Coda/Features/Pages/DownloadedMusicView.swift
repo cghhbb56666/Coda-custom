@@ -42,6 +42,8 @@ struct DownloadedMusicView: View {
                                        isSelecting = true
                                    }, downloadTaskCount: pendingCount, openDownloadTasks: {
                                        openDestination(.downloadTasks)
+                                   }, shufflePlay: {
+                                       player.playShuffled(tracks: displayed, source: .none)
                                    }) {
                     player.play(tracks: displayed, source: .none)
                 }
