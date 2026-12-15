@@ -229,6 +229,10 @@ struct AlbumDetailView: View {
                     player.play(tracks: displayedTracks, source: .album(albumID),
                                 context: .album(id: albumID, name: album.name))
                 },
+                onShufflePlay: {
+                    player.playShuffled(tracks: displayedTracks, source: .album(albumID),
+                                        context: .album(id: albumID, name: album.name))
+                },
                 saveAccessibilityLabel: isSubscribed ? String(localized: "取消收藏专辑") : String(localized: "收藏专辑"),
                 saveAccessibilityIdentifier: "albumSubscribe"
             ) {
