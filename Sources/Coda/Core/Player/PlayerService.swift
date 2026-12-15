@@ -639,6 +639,14 @@ final class PlayerService: ObservableObject {
         qishuiContinuation.reset()
     }
 
+    /// Play this list shuffled from a random first track, whatever the
+    /// current queue order is (the 随机播放 button on collection pages).
+    func playShuffled(tracks: [Track], source: PlaySource, context: PlayContext? = nil) {
+        guard let start = tracks.randomElement() else { return }
+        shuffleEnabled = true
+        play(tracks: tracks, source: source, startAt: start, context: context)
+    }
+
     func playQishuiScene(_ scene: QishuiListeningScene) {
         guard pendingQishuiScene != scene else { return }
         pause()
