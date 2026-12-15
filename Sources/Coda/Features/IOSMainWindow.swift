@@ -909,10 +909,10 @@ public struct IOSMainWindow: View {
             .animation(.spring(duration: 0.3), value: toasts.current)
     }
 
-    /// The player loads its own artwork; the shared copy serves the ambient background.
-    private var needsSharedArtwork: Bool {
-        settings.showMainWindowAmbientBackground
-    }
+    /// The player loads its own artwork; the shared copy serves the ambient
+    /// background and the listening-mode cards, which follow the playing
+    /// cover's palette, so it is always needed.
+    private var needsSharedArtwork: Bool { true }
 
     @ViewBuilder
     private var presentationRoot: some View {
