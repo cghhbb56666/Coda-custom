@@ -591,6 +591,7 @@ struct MusicLibraryHeader: View {
     /// Overrides the switcher's meaning of nil (e.g. every platform's cloud).
     var historyAll: (title: String, icon: String, menuTitle: String, id: String)? = nil
     var clear: (() -> Void)? = nil
+    var shufflePlay: (() -> Void)? = nil
     let play: () -> Void
 
     @State private var searchFocused = false
@@ -613,7 +614,7 @@ struct MusicLibraryHeader: View {
     private func playlistActions(horizontalPadding: CGFloat? = nil) -> some View {
         PlaylistPrimaryActions(
             isSaved: false, canSave: false, canPlay: !tracks.isEmpty,
-            isSaving: false, onToggleSaved: {}, onPlayAll: play,
+            isSaving: false, onToggleSaved: {}, onPlayAll: play, onShufflePlay: shufflePlay,
             showsSaveButton: false, horizontalPadding: horizontalPadding,
             leadingMenu: historyProviders.isEmpty ? openDownloadTasks.map { open in
                 AnyView(DownloadTasksButton(count: downloadTaskCount, action: open))
