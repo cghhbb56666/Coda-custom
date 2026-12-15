@@ -13,6 +13,7 @@ struct ListeningModeCard: View, Equatable {
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.title == rhs.title && lhs.mode == rhs.mode && lhs.icon == rhs.icon && lhs.status == rhs.status
+            && lhs.artworkColors == rhs.artworkColors
     }
 
     static let side: CGFloat = 104
@@ -22,6 +23,9 @@ struct ListeningModeCard: View, Equatable {
     let mode: String
     let icon: Image
     let status: Status
+    /// The playing track's palette, as on the Now Playing page. Nil keeps
+    /// the mode's own mood colors (nothing playing).
+    var artworkColors: ArtworkColors?
     let action: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .subheadline) private var scale: CGFloat = 1
@@ -60,10 +64,31 @@ struct ListeningModeCard: View, Equatable {
     /// the shelf drop frames.
     private func face(side: CGFloat, shape: RoundedRectangle) -> some View {
         ZStack(alignment: .bottomLeading) {
-            ListeningModeBackdrop.image(of: mode)
-                .resizable()
-                .interpolation(.high)
-                .frame(width: side, height: side)
+            if let artworkColors {
+                // Follow the Now Playing page: every mode takes the playing
+                // cover's palette, turned a little per mode so the cards
+                // still read as different modes.
+                let angle = ListeningModeMood(mode: mode).turn * .pi / 180
+                LinearGradient(colors: [artworkColors.primary, artworkColors.secondary],
+                               startPoint: UnitPoint(x: CGFloat(0.5 - 0.5 * cos(angle)),
+                                                     y: CGFloat(0.5 - 0.5 * sin(angle))),
+                               endPoint: UnitPoint(x: CGFloat(0.5 + 0.5 * cos(angle)),
+                                                   y: CGFloat(0.5 + 0.5 * sin(angle))))
+                    .frame(width: side, height: side)
+                    .overlay {
+                        ZStack {
+                            RadialGradient(colors: [.white.opacity(0.28), .clear],
+                                           center: .topLeading, startRadius: 0, endRadius: side * 0.9)
+                            LinearGradient(colors: [.clear, .black.opacity(0.35)],
+                                           startPoint: .center, endPoint: .bottom)
+                        }
+                    }
+            } else {
+                ListeningModeBackdrop.image(of: mode)
+                    .resizable()
+                    .interpolation(.high)
+                    .frame(width: side, height: side)
+            }
             icon
                 .renderingMode(.template)
                 .resizable()

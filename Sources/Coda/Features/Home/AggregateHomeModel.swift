@@ -78,8 +78,11 @@ final class AggregateProviderHome: ObservableObject, Identifiable {
         }
     }
 
+    /// Kuwo's daily songs need no account, so its card shows signed out too.
+    var showsDailyCard: Bool { isSignedIn || provider.rawValue == "kuwo" }
+
     var awaitsDaily: Bool {
-        isSignedIn && provider.supports(.dailySongs) && daily.isEmpty && !settledParts.contains(.daily)
+        showsDailyCard && provider.supports(.dailySongs) && daily.isEmpty && !settledParts.contains(.daily)
     }
     var awaitsRadars: Bool {
         isSignedIn && provider.supports(.radarPlaylists) && radars.isEmpty && !settledParts.contains(.radars)
@@ -90,7 +93,7 @@ final class AggregateProviderHome: ObservableObject, Identifiable {
     }
 
     private func loadDaily(force: Bool) async {
-        guard isSignedIn, provider.supports(.dailySongs) else { return }
+        guard showsDailyCard, provider.supports(.dailySongs) else { return }
         let key = "\(MusicProviderContext.shared.authenticationKey ?? ""):\(SidebarResources.dailyPeriod())"
         guard let ticket = dailyGate.begin(key: key, lifetime: 1800, force: force) else { return }
         isLoadingDaily = true
@@ -356,15 +359,28 @@ final class AggregateHomeModel: ObservableObject {
                                detail: String(localized: "根据你的口味，一首接一首"), action: .fm(provider)))
         case nil: break
         }
-        var covers = home.radars.prefix(3).map { radar in
+        // Playlists pinned to the front of the row by name, on top of the
+        // usual four covers: Spotify's 「百听不厌」/「流行合辑」 and Apple
+        // Music's 「放松歌单」/「能量充电」.
+        let pinned = Self.pinnedPlaylists(of: provider, in: home.featuredPlaylists)
+        var covers = pinned.map { playlist in
+            AggregateFeature(id: "playlist:\(playlist.id)", provider: provider,
+                             coverURL: playlist.coverURL?.resizedImageURL(512), headline: playlist.name,
+                             caption: String(localized: "推荐歌单"),
+                             detail: playlist.copywriter ?? playlist.creator?.nickname ?? provider.name,
+                             action: .open(.playlist(playlist.id)))
+        }
+        let pinnedCount = covers.count
+        covers += home.radars.prefix(3).map { radar in
             AggregateFeature(id: "radar:\(radar.id)", provider: provider,
                              coverURL: radar.coverURL?.resizedImageURL(512), headline: radar.title,
                              caption: String(localized: "专属雷达"),
                              detail: radar.subtitle ?? String(localized: "为你推荐的专属雷达"),
                              action: .open(.radarPlaylist(radar.id)))
         }
-        let known = Set(home.radars.map(\.id))
-        covers += home.featuredPlaylists.filter { !known.contains($0.id) }.prefix(max(0, 4 - covers.count)).map { playlist in
+        let known = Set(home.radars.map(\.id)).union(pinned.map(\.id))
+        covers += home.featuredPlaylists.filter { !known.contains($0.id) }
+            .prefix(max(0, 4 + pinnedCount - covers.count)).map { playlist in
             AggregateFeature(id: "playlist:\(playlist.id)", provider: provider,
                              coverURL: playlist.coverURL?.resizedImageURL(512), headline: playlist.name,
                              caption: String(localized: "推荐歌单"),
@@ -376,7 +392,8 @@ final class AggregateHomeModel: ObservableObject {
         // Radars come before playlists: until they answer, no cover has a settled place.
         var coverSlots = home.awaitsRadars ? [] : covers.map(AggregateFeatureSlot.card)
         if home.awaitsRadars || home.awaitsFeaturedPlaylists {
-            for index in coverSlots.count..<max(coverSlots.count, 4) {
+            let expected = 4 + Self.pinnedTerms(of: provider).count
+            for index in coverSlots.count..<max(coverSlots.count, expected) {
                 coverSlots.append(.placeholder(id: "cover\(index):\(home.id)"))
             }
         }
@@ -387,6 +404,27 @@ final class AggregateHomeModel: ObservableObject {
             if coverSlots.indices.contains(index) { result.append(coverSlots[index]) }
         }
         return result
+    }
+
+    /// Name terms of the playlists pinned to the featured row, per platform.
+    /// Each entry matches the first playlist whose name contains any term.
+    static func pinnedTerms(of provider: MusicProvider) -> [[String]] {
+        switch provider.rawValue {
+        case "spotify": return [["百听不厌", "On Repeat"], ["流行合辑", "Pop Mix"]]
+        case "applemusic": return [["放松歌单"], ["能量充电"]]
+        default: return []
+        }
+    }
+
+    static func pinnedPlaylists(of provider: MusicProvider, in playlists: [PlaylistSummary]) -> [PlaylistSummary] {
+        var taken = Set<Int>()
+        return pinnedTerms(of: provider).compactMap { terms in
+            guard let match = playlists.first(where: { playlist in
+                !taken.contains(playlist.id) && terms.contains { playlist.name.contains($0) }
+            }) else { return nil }
+            taken.insert(match.id)
+            return match
+        }
     }
 
     static func artists(in tracks: [Track], limit: Int = 6) -> String {

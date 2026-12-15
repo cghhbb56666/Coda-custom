@@ -41,6 +41,7 @@ private struct QishuiSceneShelf: View {
     #endif
     @State private var playback = Playback()
     @ScaledMetric(relativeTo: .subheadline) private var scale: CGFloat = 1
+    @EnvironmentObject private var artworkStore: NowPlayingArtworkStore
     private let player = PlayerService.shared
 
     private struct Playback: Equatable {
@@ -107,7 +108,8 @@ private struct QishuiSceneShelf: View {
 
     private func card(_ scene: QishuiListeningScene) -> some View {
         ListeningModeCard(title: scene.title, mode: scene.mode, icon: modeIcon(for: scene.mode),
-                          status: status(of: scene)) {
+                          status: status(of: scene),
+                          artworkColors: artworkStore.trackID == nil ? nil : artworkStore.colors) {
             player.playQishuiScene(scene)
         }
         .equatable()
