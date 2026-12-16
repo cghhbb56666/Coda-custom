@@ -10,13 +10,22 @@ final class NowPlayingManager {
     private weak var player: PlayerService?
     private var artworkTask: Task<Void, Never>?
     private var playbackStateCancellables: Set<AnyCancellable> = []
+    private var lyricCancellables: Set<AnyCancellable> = []
     private var info: [String: Any] = [:]
+    /// The current track's real title, album title and artist, and the
+    /// lyric line standing in for the title on the lock screen while one
+    /// is being sung.
+    private var songTitle = ""
+    private var albumTitle = ""
+    private var artistName = ""
+    private var lyricLine: String?
 
     private init() {}
 
     func attach(to player: PlayerService) {
         self.player = player
         playbackStateCancellables.removeAll()
+        lyricCancellables.removeAll()
         let center = MPRemoteCommandCenter.shared()
 
         center.playCommand.addTarget { [weak player] _ in
@@ -122,6 +131,44 @@ final class NowPlayingManager {
                 }
             }
             .store(in: &playbackStateCancellables)
+
+        // Lock-screen lyrics, the simple form: the title line carries the
+        // lyric line currently being sung. The hops through a fresh task
+        // let the published values land first.
+        player.lyricsCursor.$activeIndex
+            .sink { [weak self] _ in Task { @MainActor in self?.refreshLyricLine() } }
+            .store(in: &lyricCancellables)
+        player.$lyrics
+            .sink { [weak self] _ in Task { @MainActor in self?.refreshLyricLine() } }
+            .store(in: &lyricCancellables)
+    }
+
+    /// Points the Now Playing title line at the active lyric line, with
+    /// the song and artist moving to the artist line; without an active
+    /// line everything shows the real metadata again. The title line is
+    /// the one the lock screen always renders on top.
+    private func refreshLyricLine() {
+        guard !info.isEmpty else { return }
+        var text: String?
+        if let player, let lyrics = player.lyrics,
+           let index = player.lyricsCursor.activeIndex {
+            // The cursor indexes the synchronized timeline when there is one.
+            let line = lyrics.timeline.flatMap { $0.indices.contains(index) ? $0[index].text : nil }
+                ?? (lyrics.lines.indices.contains(index) ? lyrics.lines[index].text : nil)
+            let trimmed = line?.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let trimmed, !trimmed.isEmpty { text = trimmed }
+        }
+        guard text != lyricLine else { return }
+        lyricLine = text
+        if let text {
+            info[MPMediaItemPropertyTitle] = text
+            info[MPMediaItemPropertyArtist] = "\(songTitle) · \(artistName)"
+        } else {
+            info[MPMediaItemPropertyTitle] = songTitle
+            info[MPMediaItemPropertyArtist] = artistName
+        }
+        info[MPMediaItemPropertyAlbumTitle] = albumTitle
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }
 
     /// Reflects the current track's hearted state on the like command.
@@ -135,6 +182,10 @@ final class NowPlayingManager {
     }
 
     func updateMetadata(for track: Track, duration: TimeInterval) {
+        songTitle = track.name
+        albumTitle = track.album.name
+        artistName = track.artistNames
+        lyricLine = nil
         info = [
             MPMediaItemPropertyTitle: track.name,
             MPMediaItemPropertyArtist: track.artistNames,
@@ -149,6 +200,7 @@ final class NowPlayingManager {
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
         MPNowPlayingInfoCenter.default().playbackState = .playing
         refreshLikeState()
+        refreshLyricLine()
 
         artworkTask?.cancel()
         // 1024px: the lock screen's tap-to-fullscreen artwork presentation
@@ -177,6 +229,10 @@ final class NowPlayingManager {
     func clear() {
         artworkTask?.cancel()
         artworkTask = nil
+        songTitle = ""
+        albumTitle = ""
+        artistName = ""
+        lyricLine = nil
         info = [:]
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
         MPNowPlayingInfoCenter.default().playbackState = .stopped
