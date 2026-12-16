@@ -34,7 +34,8 @@ final class AggregateProviderHome: ObservableObject, Identifiable {
         self.provider = provider
         self.userID = userID
         id = "\(provider.rawValue):\(userID)"
-        let saved = provider.homeModules.contains(.scenes) ? QishuiSceneCache.load(userID: userID) : []
+        let saved = provider.homeModules.contains(.scenes)
+            ? QishuiListeningScene.kept(QishuiSceneCache.load(userID: userID)) : []
         scenes = saved
         isLoadingScenes = saved.isEmpty
     }
@@ -143,7 +144,8 @@ final class AggregateProviderHome: ObservableObject, Identifiable {
             if scenesGate.isCurrent(ticket) { isLoadingScenes = false }
             scenesGate.finish(ticket, success: success)
         }
-        guard let fresh = try? await feed.listeningScenes(), scenesGate.accepts(ticket) else { return }
+        guard let loaded = try? await feed.listeningScenes(), scenesGate.accepts(ticket) else { return }
+        let fresh = QishuiListeningScene.kept(loaded)
         if !fresh.isEmpty && fresh != scenes {
             scenes = fresh
             QishuiSceneCache.save(fresh, userID: userID)

@@ -4,7 +4,7 @@ import SwiftUI
 import CoreGraphics
 #endif
 
-/// Qishui's listening modes: four rows of cards that scroll sideways.
+/// Qishui's listening modes: two rows of cards that scroll sideways.
 struct QishuiScenesModule: View {
     let scenes: [QishuiListeningScene]
     let isLoading: Bool
@@ -13,7 +13,7 @@ struct QishuiScenesModule: View {
     #endif
 
     var body: some View {
-        let shown = scenes.isEmpty ? QishuiListeningScene.preferences : scenes
+        let shown = QishuiListeningScene.kept(scenes.isEmpty ? QishuiListeningScene.preferences : scenes)
         #if os(macOS)
         QishuiSceneShelf(scenes: shown, isLoading: isLoading, modeIcons: modeIcons)
             .task {
@@ -31,7 +31,7 @@ struct QishuiScenesModule: View {
 /// changes re-render only this shelf, and only when the shown scene actually
 /// changes — not on every PlayerService publish.
 private struct QishuiSceneShelf: View {
-    private static let rows = 4
+    private static let rows = 2
     private static let spacing: CGFloat = 10
 
     let scenes: [QishuiListeningScene]
