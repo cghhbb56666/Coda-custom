@@ -361,28 +361,13 @@ final class AggregateHomeModel: ObservableObject {
                                detail: String(localized: "根据你的口味，一首接一首"), action: .fm(provider)))
         case nil: break
         }
-        // Playlists pinned to the front of the row by name, on top of the
-        // usual four covers: Spotify's 「百听不厌」/「流行合辑」 and Apple
-        // Music's 「放松歌单」/「能量充电」.
+        // Only the daily card, the continuous mix （汽水推荐 / 私人漫游 /
+        // 猜你喜欢） and the playlists pinned by name stay in this row:
+        // Spotify's 「百听不厌」/「流行合辑」 and Apple Music's
+        // 「放松歌单」/「能量充电」. Radars and every other recommended
+        // playlist or chart （抖音热歌、飙升榜、80 后…） are not shown.
         let pinned = Self.pinnedPlaylists(of: provider, in: home.featuredPlaylists)
-        var covers = pinned.map { playlist in
-            AggregateFeature(id: "playlist:\(playlist.id)", provider: provider,
-                             coverURL: playlist.coverURL?.resizedImageURL(512), headline: playlist.name,
-                             caption: String(localized: "推荐歌单"),
-                             detail: playlist.copywriter ?? playlist.creator?.nickname ?? provider.name,
-                             action: .open(.playlist(playlist.id)))
-        }
-        let pinnedCount = covers.count
-        covers += home.radars.prefix(3).map { radar in
-            AggregateFeature(id: "radar:\(radar.id)", provider: provider,
-                             coverURL: radar.coverURL?.resizedImageURL(512), headline: radar.title,
-                             caption: String(localized: "专属雷达"),
-                             detail: radar.subtitle ?? String(localized: "为你推荐的专属雷达"),
-                             action: .open(.radarPlaylist(radar.id)))
-        }
-        let known = Set(home.radars.map(\.id)).union(pinned.map(\.id))
-        covers += home.featuredPlaylists.filter { !known.contains($0.id) }
-            .prefix(max(0, 4 + pinnedCount - covers.count)).map { playlist in
+        let covers = pinned.map { playlist in
             AggregateFeature(id: "playlist:\(playlist.id)", provider: provider,
                              coverURL: playlist.coverURL?.resizedImageURL(512), headline: playlist.name,
                              caption: String(localized: "推荐歌单"),
@@ -391,10 +376,9 @@ final class AggregateHomeModel: ObservableObject {
         }
         var mixSlots = mixes.map(AggregateFeatureSlot.card)
         if home.awaitsDaily { mixSlots.insert(.placeholder(id: "daily:\(home.id)"), at: 0) }
-        // Radars come before playlists: until they answer, no cover has a settled place.
-        var coverSlots = home.awaitsRadars ? [] : covers.map(AggregateFeatureSlot.card)
-        if home.awaitsRadars || home.awaitsFeaturedPlaylists {
-            let expected = 4 + Self.pinnedTerms(of: provider).count
+        var coverSlots = covers.map(AggregateFeatureSlot.card)
+        if home.awaitsFeaturedPlaylists {
+            let expected = Self.pinnedTerms(of: provider).count
             for index in coverSlots.count..<max(coverSlots.count, expected) {
                 coverSlots.append(.placeholder(id: "cover\(index):\(home.id)"))
             }
