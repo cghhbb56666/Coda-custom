@@ -14,6 +14,41 @@ struct QishuiListeningScene: Identifiable, Codable, Hashable {
         Self(title: String(localized: "熟悉模式"), mode: "familiar", sceneID: nil),
         Self(title: String(localized: "新鲜模式"), mode: "fresh", sceneID: nil)
     ]
+
+    /// Only the modes kept on the home page, in order: 默认推荐、失恋必听、
+    /// 熟悉模式、深夜 emo、沉浸 0.8X、抖音漫游. Server queue types arrive
+    /// as "scene_mode_<name>"; the immersion mode's queue type is not known
+    /// ahead of time, so it is matched by its title, and only the 0.8 speed.
+    static func kept(_ scenes: [QishuiListeningScene]) -> [QishuiListeningScene] {
+        let order = ["default", "breakup", "familiar", "emo"]
+        // The built-in 默认推荐 / 熟悉模式 fill in when the server list
+        // omits them; a server entry of the same rank wins.
+        let all = scenes + preferences
+        let hasImmersion08 = all.contains { $0.title.contains("沉浸") && $0.title.contains("0.8") }
+        func rank(of scene: QishuiListeningScene) -> Int? {
+            let key = scene.mode.hasPrefix("scene_mode_")
+                ? String(scene.mode.dropFirst("scene_mode_".count)) : scene.mode
+            if let index = order.firstIndex(of: key) { return index }
+            if scene.title.contains("沉浸") {
+                // Several immersion speeds arrive; only the 0.8 one is
+                // kept, unless none is labelled with its speed.
+                return (!hasImmersion08 || scene.title.contains("0.8")) ? 4 : nil
+            }
+            if key == "douyin_roam" || scene.title.contains("抖音漫游") { return 5 }
+            // Title fallbacks, in case a queue type is renamed server-side.
+            if scene.title.contains("失恋") { return 1 }
+            if scene.title.contains("熟悉") { return 2 }
+            if scene.title.contains("深夜") || scene.title.lowercased().contains("emo") { return 3 }
+            if scene.title.contains("默认") { return 0 }
+            return nil
+        }
+        var seen = Set<Int>()
+        return all
+            .compactMap { scene in rank(of: scene).map { (rank: $0, scene: scene) } }
+            .sorted { $0.rank < $1.rank }
+            .filter { seen.insert($0.rank).inserted }
+            .map { $0.scene }
+    }
 }
 
 /// The last known modes, shown at once while fresh ones load.
