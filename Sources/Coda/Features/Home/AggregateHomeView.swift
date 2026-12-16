@@ -253,9 +253,10 @@ private struct AggregateSection: Identifiable, Equatable {
 
     @MainActor
     private static func modules(of home: AggregateProviderHome, featured: Set<Int>) -> [AggregateSection] {
-        // Below the featured row only Qishui's listening modes stay; song
-        // rows, playlist shelves （推荐歌单、新歌大赏、榜单…), albums and
-        // artists are not shown.
+        let discovery = home.discovery
+        let songSlots = Set(home.songSlots)
+        let shelves = Dictionary(home.playlistShelves(excluding: featured).map { ($0.slot, $0.playlists) },
+                                 uniquingKeysWith: { first, _ in first })
         var result: [AggregateSection] = []
         // Daily songs live in their featured card; only a failure needs a row here.
         if home.daily.isEmpty, !home.isLoadingDaily, let error = home.dailyError {
@@ -263,9 +264,35 @@ private struct AggregateSection: Identifiable, Equatable {
                                 content: .failure(title: home.dailyTitle, message: error)))
         }
         for module in home.provider.homeModules {
-            guard case .scenes = module else { continue }
-            result.append(.init(id: "\(module.id):\(home.id)", home: home,
-                                content: .scenes(home.scenes, isLoading: home.isLoadingScenes)))
+            let content: Content?
+            switch module {
+            case .similar:
+                let tracks = home.suggestions.likedTracks
+                content = tracks.isEmpty ? nil : .songs(tracks, title: String(localized: "根据你喜爱的歌曲推荐"),
+                                                        page: .liked(home.provider))
+            case .scenes:
+                content = .scenes(home.scenes, isLoading: home.isLoadingScenes)
+            case .albums:
+                content = home.albums.isEmpty ? nil : .albums(home.albums)
+            case .artists:
+                content = home.artists.isEmpty ? nil : .artists(home.artists)
+            case .discovery(let slot) where home.provider.showsSongRows(slot):
+                if !songSlots.contains(slot) {
+                    content = nil
+                } else if case .songs(let tracks) = discovery.contents[slot], !tracks.isEmpty {
+                    content = .songs(tracks, title: home.provider.homeTitle(for: slot), page: .discovery(home.provider, slot))
+                } else {
+                    content = discovery.loadingSlots.contains(slot) && discovery.isLoading ? .loading(title: home.provider.homeTitle(for: slot)) : nil
+                }
+            case .discovery(let slot):
+                content = shelves[slot].map { .playlists($0, slot: slot) }
+            }
+            if let content { result.append(.init(id: "\(module.id):\(home.id)", home: home, content: content)) }
+        }
+        if !discovery.failedSlots.isEmpty, !discovery.isLoading, discovery.contents.isEmpty {
+            result.append(.init(id: "failed:\(home.id)", home: home,
+                                content: .failure(title: String(localized: "推荐"),
+                                                  message: String(localized: "推荐加载失败，请重试"))))
         }
         return result
     }

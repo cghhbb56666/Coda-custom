@@ -69,8 +69,20 @@ private struct QishuiSceneShelf: View {
     }
 
     private var shelf: some View {
+        // The kept six modes sit centred as three columns, no scrolling.
+        if scenes.count <= 6 {
+            return AnyView(HStack(alignment: .top, spacing: Self.spacing) {
+                ForEach(0..<((scenes.count + Self.rows - 1) / Self.rows), id: \.self) { column in
+                    VStack(spacing: Self.spacing) {
+                        ForEach(scenes.dropFirst(column * Self.rows).prefix(Self.rows)) { scene in card(scene) }
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .center)
+            .frame(height: height, alignment: .top))
+        }
         let columns = (scenes.count + Self.rows - 1) / Self.rows
-        return HorizontalPagingScrollView(itemCount: columns, resetKey: scenes.first?.id, pageSize: 10,
+        return AnyView(HorizontalPagingScrollView(itemCount: columns, resetKey: scenes.first?.id, pageSize: 10,
                                           horizontalInset: Theme.Layout.contentInset,
                                           spacing: Self.spacing, paginatesLocally: false) { visibleCount in
             LazyHStack(alignment: .top, spacing: Self.spacing) {
@@ -84,7 +96,7 @@ private struct QishuiSceneShelf: View {
         } placeholder: {
             EmptyView()
         }
-        .compatScrollClipDisabled()
+        .compatScrollClipDisabled())
     }
 
     private var loadingShelf: some View {
