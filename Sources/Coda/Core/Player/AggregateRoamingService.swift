@@ -152,7 +152,6 @@ final class AggregateRoamingService: ObservableObject {
         isActiveSession = true
         player.play(tracks: tracks, source: .daily)
         let summary = providers.map(\.name).joined(separator: " · ")
-        ToastCenter.shared.show("已开启聚合漫游（\(summary)，共 \(tracks.count) 首）")
         RunLog.info(.playback, "启动跨平台聚合漫游：\(summary)，载入 \(tracks.count) 首")
     }
 
