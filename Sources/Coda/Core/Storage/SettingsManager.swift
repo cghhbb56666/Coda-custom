@@ -245,6 +245,9 @@ final class SettingsManager: ObservableObject {
         static let wideCoverFlowEnabled = "settings.wideCoverFlowEnabled"
         static let mainWindowAmbientBackground = "settings.showMainWindowAmbientBackground"
         static let mainWindowAmbientBackgroundIntensity = "settings.mainWindowAmbientBackgroundIntensity"
+        static let aggregateRoamingEnabled = "settings.aggregateRoamingEnabled"
+        static let aggregateRoamingProviders = "settings.aggregateRoamingProviders"
+        static let aggregateRoamingModes = "settings.aggregateRoamingModes"
         static let enableAudioCache = "settings.enableAudioCache"
         static let audioCacheSizeMB = "settings.audioCacheSizeMB"
         static let audioCacheAutomatic = "settings.audioCacheAutomatic"
@@ -448,6 +451,21 @@ final class SettingsManager: ObservableObject {
         didSet { RunLog.setting("AutoMix", oldValue, automixEnabled); UserDefaults.standard.set(automixEnabled, forKey: Keys.automix) }
     }
 
+    /// Cross-platform aggregate roaming ("跨平台聚合漫游") home banner.
+    @Published var aggregateRoamingEnabled: Bool {
+        didSet { RunLog.setting("跨平台聚合漫游", oldValue, aggregateRoamingEnabled); UserDefaults.standard.set(aggregateRoamingEnabled, forKey: Keys.aggregateRoamingEnabled) }
+    }
+
+    /// Platforms participating in aggregate roaming; empty means all enabled.
+    @Published var aggregateRoamingProviders: [String] {
+        didSet { UserDefaults.standard.set(aggregateRoamingProviders, forKey: Keys.aggregateRoamingProviders) }
+    }
+
+    /// Per-platform roaming channel, keyed by provider raw value.
+    @Published var aggregateRoamingModes: [String: String] {
+        didSet { UserDefaults.standard.set(aggregateRoamingModes, forKey: Keys.aggregateRoamingModes) }
+    }
+
     #if os(iOS)
     /// Keep the screen from auto-locking while the now-playing page is shown.
     @Published var keepNowPlayingAwake: Bool {
@@ -546,6 +564,9 @@ final class SettingsManager: ObservableObject {
         autoCheckUpdates = defaults.object(forKey: Keys.autoCheckUpdates) as? Bool ?? true
         showDesktopLyrics = defaults.object(forKey: Keys.desktopLyrics) as? Bool ?? false
         automixEnabled = defaults.object(forKey: Keys.automix) as? Bool ?? false
+        aggregateRoamingEnabled = defaults.object(forKey: Keys.aggregateRoamingEnabled) as? Bool ?? true
+        aggregateRoamingProviders = defaults.stringArray(forKey: Keys.aggregateRoamingProviders) ?? []
+        aggregateRoamingModes = (defaults.dictionary(forKey: Keys.aggregateRoamingModes) as? [String: String]) ?? [:]
         Keys.legacyAutoMixKeys.forEach(defaults.removeObject(forKey:))
         #if os(iOS)
         keepNowPlayingAwake = defaults.bool(forKey: Keys.keepNowPlayingAwake)
