@@ -1858,7 +1858,7 @@ final class PlayerService: ObservableObject {
             ? PlaybackFailure(platform: PlaybackSourceResolver.platformName(track), official: String(localized: "没有返回播放地址"))
             : PlaybackSourceResolver.noSourceFailure)
         PlaybackDiagnostics.note("unplayable \(track.id) streak=\(consecutiveFailures) playing=\(isPlaying) -> skip: \(failure.lines)")
-        ToastCenter.shared.show(failure.message(for: track))
+        // No toast for unplayable tracks: skip silently, details stay in diagnostics.
         guard isPlaying else {
             clearEngine()
             releaseCurrentPlaybackResources()
