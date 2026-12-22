@@ -8,7 +8,8 @@ import Foundation
 /// - 酷狗/酷我：haitangw 解析线，封顶无损；酷我实测可能回 aac，
 ///   没标明无损/FLAC 时只按极高档报，不冒充无损。
 /// - 汽水：seo_track 匿名线，high 封顶，只认完整时长。
-/// 咪咕线不搬：Coda 没有咪咕平台，没有歌曲可解析。
+/// - 咪咕：官方 listen-url，SQ 封顶。Coda 的平台由插件带来，用户装了
+///   咪咕插件就有咪咕歌曲（2026-12-22 用户纠正），不能按内置平台清单漏掉。
 /// 只解析歌曲自己平台的 ID，作为竞速里的一条线与官方/其他平台/自定义
 /// 音源同时出发，按实际档位竞争，绝不降音质凑数。
 enum ParserLines {
@@ -40,7 +41,24 @@ enum ParserLines {
             guard let id, !id.isEmpty else { return nil }
             return await kuwo(id: id)
         }
+        if query.origin.rawValue == "migu" {
+            guard let ids = miguIDs(query) else { return nil }
+            return await migu(copyrightID: ids.copyrightID, contentID: ids.contentID)
+        }
         return nil
+    }
+
+    /// 咪咕插件歌曲的 copyrightId / contentId：插件 data 里有就用，
+    /// 没有就拿插件歌曲 id 当 copyrightId（与 Beans 同一兜底）。
+    private static func miguIDs(_ query: AudioSourceQuery) -> (copyrightID: String, contentID: String?)? {
+        let data = query.reference?.pluginData
+        let handle = data?[PluginData.handleKey]?.string
+        let copyrightID = [data?["copyrightId"]?.string, data?["copyrightID"]?.string, handle]
+            .compactMap { $0 }.first { !$0.isEmpty }
+        guard let copyrightID else { return nil }
+        let contentID = [data?["contentId"]?.string, data?["contentID"]?.string]
+            .compactMap { $0 }.first { !$0.isEmpty }
+        return (copyrightID, contentID)
     }
 
     /// Whether a parser line exists for this track at all.
@@ -53,6 +71,7 @@ enum ParserLines {
             return query.kuwoID?.isEmpty == false
                 || query.reference?.pluginData?[PluginData.handleKey]?.string?.isEmpty == false
         }
+        if query.origin.rawValue == "migu" { return miguIDs(query) != nil }
         return false
     }
 
@@ -224,6 +243,52 @@ enum ParserLines {
             }
             return found
         }
+    }
+
+    // MARK: - 咪咕官方线（SQ 封顶）
+
+    /// 与 Beans 同一套阶梯：SQ:E -> HQ:2 -> PQ:2，高档拒绝才降。
+    /// SQ 回 flac 才报无损，其余只报极高，不冒充无损。
+    private static func migu(copyrightID: String, contentID: String?) async -> AudioSourceStream? {
+        for (toneFlag, resourceType) in [("SQ", "E"), ("HQ", "2"), ("PQ", "2")] {
+            var components = URLComponents(
+                string: "https://app.c.nf.migu.cn/MIGUM2.0/v2.0/content/listen-url")
+            var items = [
+                URLQueryItem(name: "copyrightId", value: copyrightID),
+                URLQueryItem(name: "resourceType", value: resourceType),
+                URLQueryItem(name: "netType", value: "01"),
+                URLQueryItem(name: "toneFlag", value: toneFlag),
+            ]
+            if let contentID, !contentID.isEmpty {
+                items.append(URLQueryItem(name: "contentId", value: contentID))
+            }
+            components?.queryItems = items
+            guard let url = components?.url else { continue }
+            var request = URLRequest(url: url, timeoutInterval: 3)
+            request.setValue("https://music.migu.cn/", forHTTPHeaderField: "Referer")
+            request.setValue("0146921", forHTTPHeaderField: "channel")
+            request.setValue(
+                "Mozilla/5.0 (iPhone; CPU iPhone OS 9_1 like Mac OS X) AppleWebKit/601.1.46",
+                forHTTPHeaderField: "User-Agent")
+            guard let (data, _) = try? await URLSession.shared.data(for: request),
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let payload = json["data"] as? [String: Any],
+                  let address = (payload["url"] as? String)
+                      ?? (payload["playUrl"] as? String)
+                      ?? (payload["listenUrl"] as? String)
+                      ?? (json["url"] as? String),
+                  address.hasPrefix("http"),
+                  let streamURL = URL(string: address) else {
+                continue
+            }
+            let lossless = toneFlag == "SQ"
+                && address.lowercased().contains(".flac")
+            PlaybackDiagnostics.note("  parser migu hit \(toneFlag)")
+            return AudioSourceStream(url: streamURL,
+                                     quality: lossless ? .lossless : .exhigh,
+                                     title: lossless ? "无损 · 解析线" : "极高 · 解析线")
+        }
+        return nil
     }
 
     // MARK: - 汽水 seo 线（high 封顶）
