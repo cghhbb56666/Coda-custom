@@ -242,18 +242,60 @@ enum PlaybackSourceResolver {
         return resolution
     }
 
-    /// Only the custom sources; the platforms are never asked.
+    /// Only the custom sources and the parser lines; the platforms are
+    /// never asked. The two race by the tier each serves.
     private static func resolveCustom(_ track: Track, excluding excluded: Set<AudioSourceID>,
                                       wanted: AudioQuality) async -> Resolution {
         var failure = PlaybackFailure()
-        guard await CustomAudioSource().isAvailable() else {
+        let query = AudioSourceQuery(track: track)
+        let box = TrackBox(track)
+        let usesParser = !excluded.contains(.parser) && ParserLines.applies(to: query)
+        let customAvailable = await CustomAudioSource().isAvailable()
+        guard customAvailable || usesParser else {
             failure.sources = [.init(source: .custom, reason: CustomSourceDownload.Failure.noSource.localizedDescription)]
             return Resolution(failure: failure)
         }
-        let replacement = await AudioSourceResolver.resolve(track, quality: wanted, excluding: excluded)
-        failure.sources = replacement.failures
-        return Resolution(url: replacement.source?.url, external: replacement.source,
-                          attemptedSources: replacement.attemptedSources, failure: failure)
+        var entries: [@Sendable () async -> QualityRace.Answer<Candidate>] = []
+        var ids: [AudioSourceID] = []
+        if customAvailable {
+            ids.append(.custom)
+            entries.append {
+                let replacement = await AudioSourceResolver.resolve(box.track, quality: wanted, excluding: excluded)
+                guard let source = replacement.source else {
+                    return .failed(replacement.failures.first?.reason
+                        ?? CustomSourceDownload.Failure.noSource.localizedDescription, nil)
+                }
+                let stream = AudioSourceStream(url: source.url, quality: source.quality,
+                                               bitrate: source.bitrate, title: source.title, pin: source.pin)
+                return .found(.other(.custom, stream), stream.quality)
+            }
+        }
+        if usesParser {
+            ids.append(.parser)
+            entries.append {
+                if let stream = await ParserLines.stream(for: query) {
+                    return .found(.other(.parser, stream), stream.quality)
+                }
+                return .failed(String(localized: "解析线没有返回地址"), nil)
+            }
+        }
+        // The custom sources keep their full window; a parser answer below
+        // the tier does not cut their search short.
+        let (winner, answers) = await QualityRace.run(entries, goal: QualityRace.Goal.current,
+                                                      window: AudioSourceResolver.importedTimeout)
+        var attempted = Set<AudioSourceID>()
+        for (index, id) in ids.enumerated() {
+            guard case .failed(let reason, _)? = answers[index] else { continue }
+            attempted.insert(id)
+            failure.sources.append(.init(source: id, reason: reason))
+        }
+        if let winner, case .found(.other(let id, let stream), _)? = answers[winner] {
+            attempted.insert(id)
+            let external = ResolvedAudioSource(id: id, stream: stream)
+            return Resolution(url: stream.url, external: external,
+                              attemptedSources: attempted, failure: failure)
+        }
+        return Resolution(attemptedSources: attempted, failure: failure)
     }
 
     private enum Candidate: @unchecked Sendable {
@@ -330,14 +372,24 @@ enum PlaybackSourceResolver {
                 return .failed(PlaybackFailure.describe(error), nil)
             }
         }] : []
+        // The parser lines (from Beans) race alongside, asked for the
+        // track's own platform ID and judged by the tier they serve.
+        let usesParser = !excluded.contains(.parser) && ParserLines.applies(to: query)
+        let parserEntries: [@Sendable () async -> QualityRace.Answer<Candidate>] = usesParser ? [{
+            if let stream = await ParserLines.stream(for: query) {
+                return .found(.other(.parser, stream), stream.quality)
+            }
+            return .failed(String(localized: "解析线没有返回地址"), nil)
+        }] : []
         let platformCount = officialEntries.count + others.count
-        guard platformCount + customEntries.count > 0 else {
+        guard platformCount + parserEntries.count + customEntries.count > 0 else {
             return Resolution(failure: noSourceFailure)
         }
         let raceStart = Date()
-        let ids: [AudioSourceID?] = (asksOwn ? [nil] : []) + others.map(\.id) + (usesCustom ? [.custom] : [])
+        let ids: [AudioSourceID?] = (asksOwn ? [nil] : []) + others.map(\.id)
+            + (usesParser ? [.parser] : []) + (usesCustom ? [.custom] : [])
         let names = ids.map { $0?.rawValue ?? "official" }
-        let entries = officialEntries + otherEntries + customEntries
+        let entries = officialEntries + otherEntries + parserEntries + customEntries
         let timed: [@Sendable () async -> QualityRace.Answer<Candidate>] = zip(names, entries).map { name, entry in
             {
                 let answer = await entry()

@@ -118,6 +118,13 @@ enum AudioSourceResolver {
     /// a switch to that source or a tier change on it.
     static func resolve(_ track: Track, source id: AudioSourceID, quality: AudioQuality) async -> Resolution {
         if id == .custom { return await resolve(track, quality: quality) }
+        if id == .parser {
+            guard let stream = await ParserLines.stream(for: AudioSourceQuery(track: track)) else {
+                return Resolution(source: nil, attemptedSources: [id],
+                                  failures: [.init(source: id, reason: String(localized: "解析线没有返回地址"))])
+            }
+            return Resolution(source: ResolvedAudioSource(id: id, stream: stream), attemptedSources: [id])
+        }
         let plugins = await MainActor.run { PluginManager.shared.foreignAudioSources }
         guard let source = (plugins + platformSources).first(where: { $0.id == id }), await source.isAvailable() else {
             return Resolution(source: nil, attemptedSources: [])

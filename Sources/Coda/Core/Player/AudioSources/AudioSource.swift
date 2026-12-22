@@ -7,6 +7,8 @@ struct AudioSourceID: RawRepresentable, Hashable, Sendable, CustomStringConverti
     init(rawValue: String) { self.rawValue = rawValue }
 
     static let custom = AudioSourceID(rawValue: "custom")
+    /// The public parser lines (`ParserLines`), from Beans.
+    static let parser = AudioSourceID(rawValue: "parser")
     static let netease = AudioSourceID(rawValue: "netease")
     static let qq = AudioSourceID(rawValue: "qq")
     static let kugou = AudioSourceID(rawValue: "kugou")
@@ -27,6 +29,7 @@ struct AudioSourceID: RawRepresentable, Hashable, Sendable, CustomStringConverti
 
     var displayName: String {
         if self == .custom { return "自定义音源" }
+        if self == .parser { return "解析线" }
         return platform?.name ?? PluginSourceDirectory.name(rawValue) ?? rawValue
     }
 
