@@ -639,14 +639,6 @@ final class PlayerService: ObservableObject {
         qishuiContinuation.reset()
     }
 
-    /// Play this list shuffled from a random first track, whatever the
-    /// current queue order is (the 随机播放 button on collection pages).
-    func playShuffled(tracks: [Track], source: PlaySource, context: PlayContext? = nil) {
-        guard let start = tracks.randomElement() else { return }
-        shuffleEnabled = true
-        play(tracks: tracks, source: source, startAt: start, context: context)
-    }
-
     func playQishuiScene(_ scene: QishuiListeningScene) {
         guard pendingQishuiScene != scene else { return }
         pause()
@@ -1210,7 +1202,7 @@ final class PlayerService: ObservableObject {
         guard clockIsActive else { return .seconds(1) }
         #if os(iOS)
         if UIApplication.shared.applicationState == .background {
-            return .seconds(1)
+            return .milliseconds(500)
         }
         let showsLyrics = showNowPlaying || activePanel == .lyrics
         #else
@@ -1219,7 +1211,7 @@ final class PlayerService: ObservableObject {
             return .milliseconds(500)
         }
         #endif
-        return showsLyrics ? .milliseconds(100) : .milliseconds(250)
+        return showsLyrics ? .milliseconds(33) : .milliseconds(200)
     }
 
     private func syncSpectrumSamplingEnabled() {
@@ -1858,7 +1850,7 @@ final class PlayerService: ObservableObject {
             ? PlaybackFailure(platform: PlaybackSourceResolver.platformName(track), official: String(localized: "没有返回播放地址"))
             : PlaybackSourceResolver.noSourceFailure)
         PlaybackDiagnostics.note("unplayable \(track.id) streak=\(consecutiveFailures) playing=\(isPlaying) -> skip: \(failure.lines)")
-        // No toast for unplayable tracks: skip silently, details stay in diagnostics.
+        ToastCenter.shared.show(failure.message(for: track))
         guard isPlaying else {
             clearEngine()
             releaseCurrentPlaybackResources()

@@ -443,8 +443,6 @@ struct PlaylistPrimaryActions<More: View>: View {
     let isSaving: Bool
     let onToggleSaved: () -> Void
     let onPlayAll: () -> Void
-    /// When set, a 随机播放 capsule sits beside 播放 with the same background.
-    var onShufflePlay: (() -> Void)? = nil
     var leadingIcon: String? = nil
     var primaryTitle: LocalizedStringKey = "播放"
     var primaryIcon: String? = "play.fill"
@@ -498,32 +496,12 @@ struct PlaylistPrimaryActions<More: View>: View {
                     }
                 }
                     .font(Theme.Typography.cardTitle)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-                    .frame(minWidth: onShufflePlay == nil ? 116 : 0, maxWidth: .infinity)
+                    .frame(minWidth: 116, maxWidth: .infinity)
                     .frame(height: PlaylistActionMetrics.height)
                     .foregroundStyle(colorScheme == .dark ? .black : .white)
                     .background(colorScheme == .dark ? Color.white : Color.black, in: Capsule())
-                    .contentShape(Capsule())
             }
             .disabled(!canPlay)
-            .accessibilityIdentifier("playlistPlayAll")
-
-            if let onShufflePlay {
-                Button(action: onShufflePlay) {
-                    Label("随机播放", systemImage: "shuffle")
-                        .font(Theme.Typography.cardTitle)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: PlaylistActionMetrics.height)
-                        .foregroundStyle(colorScheme == .dark ? .black : .white)
-                        .background(colorScheme == .dark ? Color.white : Color.black, in: Capsule())
-                        .contentShape(Capsule())
-                }
-                .disabled(!canPlay)
-                .accessibilityIdentifier("playlistShufflePlay")
-            }
 
             more()
                 #if os(macOS)
@@ -534,8 +512,7 @@ struct PlaylistPrimaryActions<More: View>: View {
         }
         .buttonStyle(.plain)
         .foregroundStyle(.primary)
-        // Two capsules need the phone's full row; wide headers keep 328.
-        .frame(maxWidth: onShufflePlay != nil && !usesWideDetailHeader ? 420 : 328)
+        .frame(maxWidth: 328)
         .padding(.horizontal, horizontalPadding ?? (usesWideDetailHeader ? 0 : phoneLayout.contentInset))
     }
 }

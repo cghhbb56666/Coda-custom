@@ -716,7 +716,7 @@ final class FluidBackgroundNativeView: PlatformView {
         if surface?.frame != bounds { surface?.frame = bounds }
         CATransaction.commit()
         guard let surface, bounds.width > 0, bounds.height > 0 else { return }
-        let limit: CGFloat = ProcessInfo.processInfo.isLowPowerModeEnabled ? 480 : 640
+        let limit: CGFloat = ProcessInfo.processInfo.isLowPowerModeEnabled ? 640 : 960
         let fit = min(1, limit / max(bounds.width, bounds.height))
         let size = CGSize(width: max(1, (bounds.width * fit).rounded()),
                           height: max(1, (bounds.height * fit).rounded()))
@@ -753,10 +753,10 @@ final class FluidBackgroundNativeView: PlatformView {
         guard link == nil else { return }
         #if os(macOS)
         let display = displayLink(target: target, selector: #selector(FluidBackgroundLinkTarget.step(_:)))
-        display.preferredFrameRateRange = CAFrameRateRange(minimum: 10, maximum: 15, preferred: 15)
+        display.preferredFrameRateRange = CAFrameRateRange(minimum: 20, maximum: 30, preferred: 30)
         #else
         let display = CADisplayLink(target: target, selector: #selector(FluidBackgroundLinkTarget.step(_:)))
-        display.preferredFramesPerSecond = 15
+        display.preferredFramesPerSecond = 30
         #endif
         display.add(to: .main, forMode: .common)
         link = display
@@ -766,7 +766,7 @@ final class FluidBackgroundNativeView: PlatformView {
         FrameMeter.record("动态背景", link: display)
         let now = CACurrentMediaTime()
         guard let lastTime else { self.lastTime = now; return }
-        guard now - lastTime >= 1.0 / 17 else { return }
+        guard now - lastTime >= 1.0 / 32 else { return }
         let delta = min(now - lastTime, 0.1)
         self.lastTime = now
         dark += (targetDark - dark) * Float(1 - exp(-delta / 0.25))
