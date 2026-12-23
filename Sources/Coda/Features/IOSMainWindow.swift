@@ -880,6 +880,17 @@ public struct IOSMainWindow: View {
             // `.preferredColorScheme(nil)` does not reliably hand a fixed theme
             // back to the system; set the windows' own style too.
             .onAppear { Self.applyWindowStyle(settings.appearance) }
+            .onOpenURL { url in
+                // Home-screen widget: coda://aggregate-roaming starts
+                // 聚合漫游 right away; coda://home just opens the app.
+                guard url.scheme == "coda" else { return }
+                selectedTab = .home
+                pagerTab = .home
+                nativeTab = .home
+                if url.host == "aggregate-roaming" {
+                    Task { await AggregateRoamingService.shared.startRoaming() }
+                }
+            }
             .onChange(of: settings.appearance) { Self.applyWindowStyle($0) }
             .environment(\.openLogin, loginRouter.action { showLogin = true })
             .environment(\.openDestination, destinationRouter.action(openDestination))
