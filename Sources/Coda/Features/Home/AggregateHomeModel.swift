@@ -361,14 +361,59 @@ final class AggregateHomeModel: ObservableObject {
                                detail: String(localized: "根据你的口味，一首接一首"), action: .fm(provider)))
         case nil: break
         }
-        // Big cards are only each platform's daily recommendation and
-        // its roaming mix （汽水推荐 / 私人漫游 / 猜你喜欢） — nothing
-        // else. Pinned playlists （百听不厌、放松歌单…), radars and
-        // charts no longer get a big card; the shelves below the
-        // listening modes are untouched.
+        // Big cards are each platform's daily recommendation and its
+        // roaming mix （汽水推荐 / 私人漫游 / 猜你喜欢）, plus the
+        // playlists pinned by name for platforms that have neither:
+        // Apple Music's 「放松歌单」/「能量充电」 and Spotify's
+        // 「百听不厌」/「流行合辑」. Without the pinned cards those
+        // platforms vanish from the row entirely. Radars and every
+        // other recommended playlist or chart get no big card; the
+        // shelves below the listening modes are untouched.
+        let pinned = Self.pinnedPlaylists(of: provider, in: home.featuredPlaylists)
+        let covers = pinned.map { playlist in
+            AggregateFeature(id: "playlist:\(playlist.id)", provider: provider,
+                             coverURL: playlist.coverURL?.resizedImageURL(512), headline: playlist.name,
+                             caption: String(localized: "推荐歌单"),
+                             detail: playlist.copywriter ?? playlist.creator?.nickname ?? provider.name,
+                             action: .open(.playlist(playlist.id)))
+        }
         var mixSlots = mixes.map(AggregateFeatureSlot.card)
         if home.awaitsDaily { mixSlots.insert(.placeholder(id: "daily:\(home.id)"), at: 0) }
-        return mixSlots
+        var coverSlots = covers.map(AggregateFeatureSlot.card)
+        if home.awaitsFeaturedPlaylists {
+            let expected = Self.pinnedTerms(of: provider).count
+            for index in coverSlots.count..<max(coverSlots.count, expected) {
+                coverSlots.append(.placeholder(id: "cover\(index):\(home.id)"))
+            }
+        }
+        // Recommended songs, playlist, recommended songs, playlist…
+        var result: [AggregateFeatureSlot] = []
+        for index in 0..<max(mixSlots.count, coverSlots.count) {
+            if mixSlots.indices.contains(index) { result.append(mixSlots[index]) }
+            if coverSlots.indices.contains(index) { result.append(coverSlots[index]) }
+        }
+        return result
+    }
+
+    /// Name terms of the playlists pinned to the featured row, per platform.
+    /// Each entry matches the first playlist whose name contains any term.
+    static func pinnedTerms(of provider: MusicProvider) -> [[String]] {
+        switch provider.rawValue {
+        case "spotify": return [["百听不厌", "On Repeat"], ["流行合辑", "Pop Mix"]]
+        case "applemusic": return [["放松歌单"], ["能量充电"]]
+        default: return []
+        }
+    }
+
+    static func pinnedPlaylists(of provider: MusicProvider, in playlists: [PlaylistSummary]) -> [PlaylistSummary] {
+        var taken = Set<Int>()
+        return pinnedTerms(of: provider).compactMap { terms in
+            guard let match = playlists.first(where: { playlist in
+                !taken.contains(playlist.id) && terms.contains { playlist.name.contains($0) }
+            }) else { return nil }
+            taken.insert(match.id)
+            return match
+        }
     }
 
     static func artists(in tracks: [Track], limit: Int = 6) -> String {

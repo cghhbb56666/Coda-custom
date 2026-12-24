@@ -28,7 +28,7 @@ jobs:
 
       - name: Build unsigned iOS IPA
         run: |
-          VERSION="0.1.53"
+          VERSION="0.1.54"
           BUILD_NUMBER="$((100 + $(git rev-list --count HEAD)))"
           xcodebuild -workspace ios/CodaIOS.xcworkspace -scheme CodaIOS \
             -configuration Release -destination 'generic/platform=iOS' \
@@ -44,5 +44,5 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: Coda-iOS-0.1.53-${{ matrix.runner }}
-          path: dist/Coda-iOS-0.1.53.ipa
+          name: Coda-iOS-0.1.54-${{ matrix.runner }}
+          path: dist/Coda-iOS-0.1.54.ipa
