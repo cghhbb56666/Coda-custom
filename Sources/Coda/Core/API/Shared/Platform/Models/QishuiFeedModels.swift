@@ -149,11 +149,30 @@ final class QishuiQueueContinuation {
         task = Task {
             defer { if !Task.isCancelled { task = nil } }
             do {
-                let page = try await MusicProviderContext.scope(.qishui) {
-                    try await feed.continueQishuiFeed(state, excluding: ids, played: played)
+                // One page is often only a handful of songs, and filtering
+                // likely-English songs shrinks it further, so keep paging
+                // (following the feed cursor) until the batch is usable.
+                var state = state
+                var excluding = ids
+                var seen = Set<Int>()
+                var collected: [Track] = []
+                for _ in 0..<4 {
+                    let page = try await MusicProviderContext.scope(.qishui) {
+                        try await feed.continueQishuiFeed(state, excluding: excluding, played: played)
+                    }
+                    try Task.checkCancellation()
+                    state = page.state
+                    for song in page.songs {
+                        let id = song.qishui?.trackID ?? song.platformHandle
+                        if !id.isEmpty { excluding.insert(id) }
+                    }
+                    let tracks = try PlatformCatalogStore.shared.tracks(page.songs)
+                        .filteringEnglishSongs()
+                        .filter { seen.insert($0.id).inserted }
+                    collected.append(contentsOf: tracks)
+                    if collected.count >= 20 || !state.hasMore || page.songs.isEmpty { break }
                 }
-                try Task.checkCancellation()
-                completion(.success((try PlatformCatalogStore.shared.tracks(page.songs), page.state)))
+                completion(.success((collected, state)))
             } catch {
                 guard !Task.isCancelled else { return }
                 completion(.failure(error))

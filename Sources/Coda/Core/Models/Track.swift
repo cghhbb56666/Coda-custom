@@ -235,3 +235,40 @@ extension Track {
         return (artists, album)
     }
 }
+
+// MARK: - English-song filter for recommendations
+
+extension Track {
+    /// Whether this looks like an English song: the title is Latin-script
+    /// and neither title nor artist carries any CJK character. A Chinese
+    /// artist's English-titled song （周杰伦《Mojito》) is kept, as is a
+    /// Chinese title with an English stage name. Translated names are
+    /// ignored on purpose: foreign songs often carry a Chinese translation
+    /// in `transNames`, which would let every English song through.
+    /// Applied only to roaming / daily-recommendation feeds, never to
+    /// search results or the user's own playlists.
+    var isLikelyEnglishSong: Bool {
+        func hasCJK(_ text: String) -> Bool {
+            text.unicodeScalars.contains { scalar in
+                (0x3400...0x4DBF).contains(scalar.value)      // CJK ext. A
+                    || (0x4E00...0x9FFF).contains(scalar.value)  // CJK unified
+                    || (0xF900...0xFAFF).contains(scalar.value)  // CJK compat
+                    || (0x3040...0x30FF).contains(scalar.value)  // kana
+                    || (0xAC00...0xD7AF).contains(scalar.value)  // hangul
+            }
+        }
+        if hasCJK(name) || artists.contains(where: { hasCJK($0.name) }) { return false }
+        let latinLetters = name.unicodeScalars.filter { scalar in
+            (0x41...0x5A).contains(scalar.value) || (0x61...0x7A).contains(scalar.value)
+                || ((0xC0...0x24F).contains(scalar.value) && scalar.value != 0xD7 && scalar.value != 0xF7)
+        }
+        return latinLetters.count >= 2
+    }
+}
+
+extension Array where Element == Track {
+    /// Recommendation feeds with likely-English songs removed.
+    func filteringEnglishSongs() -> [Track] {
+        filter { !$0.isLikelyEnglishSong }
+    }
+}

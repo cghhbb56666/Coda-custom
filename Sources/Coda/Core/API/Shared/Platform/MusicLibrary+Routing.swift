@@ -66,20 +66,36 @@ extension MusicLibrary {
     }
 
     /// A platform without separate daily picks offers its recommended songs.
+    /// Likely-English songs are filtered out of the daily picks.
     static func dailyRecommendSongs(afresh: Bool = false) async throws -> [Track] {
-        if let daily = await current as? any PlatformDailySongs { return try await daily.dailySongs(afresh: afresh) }
+        if let daily = await current as? any PlatformDailySongs {
+            return try await daily.dailySongs(afresh: afresh).filteringEnglishSongs()
+        }
         return try await capability((any PlatformRecommendedSongs).self).recommendedSongs()
+            .filteringEnglishSongs()
     }
 
     static func dislikeRecommendedSong(id: Int) async throws -> Track {
         try await routed(id) { try await capability((any PlatformRecommendationFeedback).self).dislikeRecommendedSong(id: id) }
     }
 
+    /// Roaming batches with likely-English songs filtered out. Filtering
+    /// can leave a batch nearly empty, so up to two more batches are pulled
+    /// and merged (deduplicated) until a usable queue remains.
     static func personalFM() async throws -> [Track] {
         if let owner = MusicProviderContext.shared.fmProvider, owner != MusicProviderContext.shared.current {
             return try await MusicProviderContext.scope(owner) { try await personalFM() }
         }
-        return try await capability((any PlatformPersonalFM).self).personalFM()
+        let platform = try capability((any PlatformPersonalFM).self)
+        var seen = Set<Int>()
+        var tracks: [Track] = []
+        for _ in 0..<3 {
+            let batch = try await platform.personalFM().filteringEnglishSongs()
+            let fresh = batch.filter { seen.insert($0.id).inserted }
+            tracks.append(contentsOf: fresh)
+            if tracks.count >= 8 || fresh.isEmpty { break }
+        }
+        return tracks
     }
 
     static func fmTrash(id: Int) async throws {

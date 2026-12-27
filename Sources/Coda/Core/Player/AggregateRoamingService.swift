@@ -271,6 +271,8 @@ final class AggregateRoamingService: ObservableObject {
                 }
             }
         }
-        return collected
+        // Daily/FM batches arrive filtered already; discovery and chart
+        // songs collected here do not, so filter the whole bucket.
+        return collected.filteringEnglishSongs()
     }
 }
