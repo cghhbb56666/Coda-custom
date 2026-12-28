@@ -257,14 +257,23 @@ enum AlternativeLyricsAPI {
         search: @escaping @Sendable (String, Int) async throws -> [ProviderSong],
         fetchLyrics: @escaping @Sendable (ProviderSong) async throws -> LyricResponse?
     ) async throws -> [LyricsCandidate] {
+        // Only a definite "this recording has no lyrics" may report the
+        // source as checked-and-empty (which greys its menu item). Not
+        // being able to check at all - no search capability for a
+        // cross-platform track, a plugin returning nothing - must throw,
+        // so automatic selection leaves the source unmarked instead of
+        // greying out every platform.
+        var ownSongHasNoLyrics = false
         if let ownSong {
             do {
-                if let response = try await fetchLyrics(ownSong),
-                   response.nolyric != true,
-                   LyricsMatching.qualityScore(response, duration: track.duration, track: track) != nil {
-                    return [LyricsCandidate(source: source, id: ownSong.platformHandle, title: track.name,
-                                            artists: track.artists.map(\.name), album: track.album.name,
-                                            duration: track.duration, response: response, matchedByID: true)]
+                if let response = try await fetchLyrics(ownSong) {
+                    if response.nolyric == true {
+                        ownSongHasNoLyrics = true
+                    } else if LyricsMatching.qualityScore(response, duration: track.duration, track: track) != nil {
+                        return [LyricsCandidate(source: source, id: ownSong.platformHandle, title: track.name,
+                                                artists: track.artists.map(\.name), album: track.album.name,
+                                                duration: track.duration, response: response, matchedByID: true)]
+                    }
                 }
             } catch {
                 try Task.checkCancellation()
@@ -272,7 +281,10 @@ enum AlternativeLyricsAPI {
             }
         }
 
-        guard canSearch else { return [] }
+        guard canSearch else {
+            if ownSongHasNoLyrics { return [] }
+            throw Failure.invalidResponse
+        }
         let cleaned = RecordingTitle.searchKeyword(for: track)
         let keyword = cleaned.isEmpty
             ? ([track.name] + track.artists.prefix(1).map(\.name)).joined(separator: " ")
@@ -287,9 +299,12 @@ enum AlternativeLyricsAPI {
             )
         }
         var results: [LyricsCandidate] = []
+        var fetchFailures = 0
         for song in matches.prefix(3) {
             try Task.checkCancellation()
-            guard let response = try? await fetchLyrics(song),
+            let fetched = try? await fetchLyrics(song)
+            if fetched == nil { fetchFailures += 1 }
+            guard let response = fetched,
                   response.nolyric != true,
                   let candidate = makeCandidate(
                       source: source,
@@ -302,6 +317,11 @@ enum AlternativeLyricsAPI {
                       track: track
                   ) else { continue }
             results.append(candidate)
+        }
+        // Every matched hit failed to load: that says nothing about whether
+        // this source has the lyrics, so do not report it as checked-empty.
+        if results.isEmpty, !matches.isEmpty, fetchFailures >= min(3, matches.count) {
+            throw Failure.invalidResponse
         }
         return results
     }

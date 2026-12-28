@@ -21,7 +21,10 @@ struct OfflineLyrics: Codable, Sendable {
     var savedAt: Date
 
     /// Current schema version for newly stored lyrics.
-    static let currentVersion = 2
+    // 3: refresh entries saved before lyric-source misses stopped greying
+    // out the whole menu; a wrong-version pick could otherwise stick for
+    // the full month with every alternative source disabled.
+    static let currentVersion = 3
     /// Found lyrics are asked again after a month; "none found" after a day.
     static let lifetime: TimeInterval = 30 * 24 * 3600
     static let missLifetime: TimeInterval = 24 * 3600

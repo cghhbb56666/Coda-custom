@@ -2086,11 +2086,17 @@ private struct LyricsSourceMenu: View {
                 } label: {
                     if source == player.lyricsSource {
                         Label(source.title, systemImage: "checkmark")
+                    } else if player.lyricsSourcesWithoutLyrics.contains(source) {
+                        // A previous automatic miss is not proof the source has
+                        // no lyrics (plugins time out, catalogs change), so the
+                        // item stays tappable for a manual retry instead of
+                        // greying every source out and trapping the listener
+                        // with whatever lyrics automatic selection picked.
+                        Text("\(source.title)（上次没找到，可重试）")
                     } else {
                         Text(source.title)
                     }
                 }
-                .disabled(player.lyricsSourcesWithoutLyrics.contains(source))
             }
             if !selectedSourceTitle.isEmpty {
                 Divider()

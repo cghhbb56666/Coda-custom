@@ -1202,7 +1202,9 @@ final class PlayerService: ObservableObject {
         guard clockIsActive else { return .seconds(1) }
         #if os(iOS)
         if UIApplication.shared.applicationState == .background {
-            return .milliseconds(500)
+            // Lock screen: the lyric cursor schedules its own line changes,
+            // so the clock only needs to supervise playback once a second.
+            return .seconds(1)
         }
         let showsLyrics = showNowPlaying || activePanel == .lyrics
         #else
@@ -1211,7 +1213,7 @@ final class PlayerService: ObservableObject {
             return .milliseconds(500)
         }
         #endif
-        return showsLyrics ? .milliseconds(33) : .milliseconds(200)
+        return showsLyrics ? .milliseconds(100) : .milliseconds(250)
     }
 
     private func syncSpectrumSamplingEnabled() {

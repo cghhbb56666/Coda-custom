@@ -91,7 +91,16 @@ enum LyricsMatching {
         guard let metadata = metadataScore(title: candidate.title, artists: candidate.artists, album: candidate.album,
                                            duration: candidate.duration, track: track,
                                            instrumental: instrumental()) else { return nil }
-        return metadata + quality + curated
+        // A candidate several seconds longer or shorter is usually a
+        // different edit (intro/outro), so its timestamps sit off the
+        // singing for the whole song. The word-timing bonus alone could
+        // outweigh the metadata duration penalty and pick exactly that
+        // candidate over a line-timed one that matches the length.
+        var durationPenalty = 0.0
+        if let duration = candidate.duration, duration > 0, track.duration > 0 {
+            durationPenalty = max(0, abs(duration - track.duration) - 3) * 3
+        }
+        return metadata + quality + curated - durationPenalty
     }
 
     /// Each platform reports instrumentals its own way; providers translate
