@@ -287,6 +287,25 @@ struct PlaybackResolutionTests {
         #expect(deadline.instant == first - .milliseconds(500))
     }
 
+    /// Hi-Res meets a master request but does not win on speed alone: a
+    /// master answer right behind it still plays, and without one the
+    /// Hi-Res answer plays after the short tier grace, not the window.
+    @Test func highResolutionWaitsBrieflyForMaster() async {
+        let (winner, _) = await QualityRace.run([
+            Self.entry(.hires),
+            Self.entry(.jymaster, after: 0.2),
+        ], wanted: .jymaster)
+        #expect(winner == 1)
+        let clock = ContinuousClock()
+        let start = clock.now
+        let (fallback, _) = await QualityRace.run([
+            Self.entry(.hires),
+            Self.entry(.jymaster, after: 30),
+        ], wanted: .jymaster)
+        #expect(fallback == 0)
+        #expect(clock.now - start < .seconds(3))
+    }
+
     @Test func alwaysHighestIsMetByHighResolution() {
         #expect(QualityRace.meets(.hires, wanted: .jymaster))
         #expect(!QualityRace.meets(.lossless, wanted: .jymaster))

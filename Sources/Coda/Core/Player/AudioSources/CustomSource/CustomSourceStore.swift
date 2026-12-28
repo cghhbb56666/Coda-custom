@@ -16,6 +16,8 @@ struct CustomSource: Codable, Identifiable, Hashable, Sendable {
     var importedAt: Date
     /// Platforms and tiers from the last successful load, shown before loading again.
     var capabilities: [String: [String]]?
+    /// Last automatic GitHub update check; nil before the first.
+    var lastUpdateCheckAt: Date? = nil
 
     var info: [String: String] {
         ["name": name, "description": summary, "version": version, "author": author,
@@ -125,7 +127,8 @@ final class CustomSourceStore: ObservableObject {
             sourceURL: sourceURL,
             isEnabled: existing.map { sources[$0].isEnabled } ?? true,
             importedAt: Date(),
-            capabilities: nil)
+            capabilities: nil,
+            lastUpdateCheckAt: existing.flatMap { sources[$0].lastUpdateCheckAt })
         if let existing {
             sources[existing] = source
         } else {
@@ -147,6 +150,85 @@ final class CustomSourceStore: ObservableObject {
             throw ImportError.download(http.statusCode)
         }
         return try await importScript(data, fileName: url.lastPathComponent, sourceURL: url.absoluteString)
+    }
+
+    // MARK: - GitHub auto-update
+
+    /// How often an online GitHub source is re-checked, at most.
+    static let updateCheckInterval: TimeInterval = 12 * 3600
+    private var isCheckingUpdates = false
+
+    /// A script address GitHub serves directly: a raw file or a release
+    /// asset. A repository or blob page is HTML, not a script.
+    nonisolated static func isGitHubScriptURL(_ url: URL) -> Bool {
+        guard url.scheme?.lowercased() == "https", let host = url.host?.lowercased() else { return false }
+        switch host {
+        case "raw.githubusercontent.com", "objects.githubusercontent.com":
+            return true
+        case "github.com":
+            return url.path.contains("/releases/download/") || url.path.contains("/raw/")
+        default:
+            return false
+        }
+    }
+
+    /// Re-downloads enabled sources imported from GitHub (raw / release)
+    /// when the last check is stale, replacing the script in place when it
+    /// changed. Called at launch and on returning to the foreground;
+    /// failures are silent and simply retry after the interval.
+    func checkForGitHubUpdates(force: Bool = false) async {
+        guard !isCheckingUpdates else { return }
+        let due = sources.filter { source in
+            guard source.isEnabled, let address = source.sourceURL,
+                  let url = URL(string: address), Self.isGitHubScriptURL(url) else { return false }
+            if force { return true }
+            guard let last = source.lastUpdateCheckAt else { return true }
+            return Date().timeIntervalSince(last) >= Self.updateCheckInterval
+        }
+        guard !due.isEmpty else { return }
+        isCheckingUpdates = true
+        defer { isCheckingUpdates = false }
+        for source in due {
+            guard let address = source.sourceURL, let url = URL(string: address) else { continue }
+            await update(sourceID: source.id, from: url)
+        }
+    }
+
+    /// Downloads `url` over the stored script when it differs and is a
+    /// valid source; the id, enabled state and import address stay, and
+    /// the loaded runtime is dropped so the next song uses the new script.
+    private func update(sourceID: String, from url: URL) async {
+        guard let index = sources.firstIndex(where: { $0.id == sourceID }) else { return }
+        sources[index].lastUpdateCheckAt = Date()
+        save()
+        var request = URLRequest(url: url, timeoutInterval: 20)
+        request.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              (response as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) ?? true,
+              !data.isEmpty, data.count <= Self.maximumScriptSize,
+              let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .utf16),
+              text.contains("lx"),
+              let current = sources.firstIndex(where: { $0.id == sourceID }),
+              text != sources[current].script else { return }
+        let old = sources[current]
+        let header = Self.header(of: text)
+        sources[current] = CustomSource(
+            id: old.id,
+            name: String((header["name"].flatMap { $0.isEmpty ? nil : $0 } ?? old.name).prefix(48)),
+            summary: String((header["description"] ?? old.summary).prefix(200)),
+            version: String((header["version"] ?? "").prefix(24)),
+            author: String((header["author"] ?? old.author).prefix(48)),
+            homepage: String((header["homepage"] ?? old.homepage).prefix(200)),
+            script: text,
+            sourceURL: url.absoluteString,
+            isEnabled: old.isEnabled,
+            importedAt: Date(),
+            capabilities: nil,
+            lastUpdateCheckAt: Date())
+        sources = Self.enabledFirst(sources)
+        unload(sourceID)
+        save()
+        RunLog.info(.source, "音源 \(old.name) 已自动更新到 \(sources.first { $0.id == sourceID }?.version ?? "")（GitHub）")
     }
 
     /// Reads `@name`, `@version` and similar tags from the leading comment block.
@@ -249,7 +331,15 @@ final class CustomSourceStore: ObservableObject {
 
         let runtime = LXScriptRuntime(name: source.name)
         runtime.onUpdateNotice = { [weak self] notice in
-            Task { @MainActor in self?.updateNotices[id] = notice }
+            Task { @MainActor in
+                guard let self else { return }
+                self.updateNotices[id] = notice
+                // The script itself names a GitHub script address: take the
+                // new version without making the user re-import it.
+                if let url = notice.url, Self.isGitHubScriptURL(url) {
+                    await self.update(sourceID: id, from: url)
+                }
+            }
         }
         statuses[id] = .loading
         let token = UUID()

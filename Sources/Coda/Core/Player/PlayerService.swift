@@ -691,6 +691,22 @@ final class PlayerService: ObservableObject {
         }
     }
 
+    /// Appends tracks to the end of the queue without a toast, for a radio
+    /// session refilling itself （聚合漫游续取）. The shuffled order grows by
+    /// the same tracks, so nothing already queued moves.
+    func appendToQueue(_ tracks: [Track]) {
+        guard !tracks.isEmpty else { return }
+        tracks.forEach { PlatformCatalogStore.shared.restore($0) }
+        queue.append(contentsOf: tracks)
+        if shuffleEnabled { shuffledQueue.append(contentsOf: tracks) }
+    }
+
+    /// Tracks still ahead in the queue, play-next inserts included.
+    var remainingInQueue: Int {
+        guard currentIndex >= 0 else { return playNextList.count }
+        return playNextList.count + max(0, activeQueue.count - currentIndex - 1)
+    }
+
     func togglePlayPause() {
         RunLog.info(.playback, isPlaying ? "点击暂停" : "点击播放 \(currentTrack.map(PlaybackDiagnostics.name) ?? "（无歌曲）")")
         if isLoadingQishuiFeed || fmLoadID != nil {

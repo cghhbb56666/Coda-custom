@@ -84,7 +84,13 @@ struct CustomAudioSource: AudioSource {
                 return platforms(for: query.origin, declared: declared).map { platform in
                     var score = stats.successRate(script.id, platform: platform) * 10
                     if platform == platforms(for: query.origin, declared: everyPlatform).first { score += 20 }
-                    if last?.sourceID == script.id, last?.platform == platform { score += 50 }
+                    if let last, last.sourceID == script.id, last.platform == platform {
+                        // The song's proven source goes first; more so when
+                        // the tier it proved is the tier being asked for.
+                        score += 50
+                        if DownloadSourceSearch.rank(CustomSourcePin.quality(token: last.token))
+                            >= DownloadSourceSearch.rank(goal.wanted) { score += 40 }
+                    }
                     let known = tokenOrder.compactMap { token -> AudioSourceStream? in
                         let pin = CustomSourcePin(sourceID: script.id, sourceName: script.name, platform: platform, token: token)
                         return results.found(query, pin)?.stream
@@ -212,7 +218,10 @@ struct CustomAudioSource: AudioSource {
     /// How an answer ranks against the other rounds': meeting the goal, then
     /// the tier, then the tier served; a quick one above a slow one.
     private static func score(_ served: AudioQuality?, slow: Bool, goal: QualityRace.Goal) -> Int {
-        var score = goal.meets(served) ? 200 : goal.meetsTier(served) ? 100 : (served.map(DownloadSourceSearch.rank) ?? -1) * 2
+        let servedRank = served.map(DownloadSourceSearch.rank) ?? -1
+        var score = goal.meets(served) ? 200 + servedRank * 2
+            : goal.meetsTier(served) ? 100 + servedRank * 2
+            : servedRank * 2
         if !slow { score += 1 }
         return score
     }

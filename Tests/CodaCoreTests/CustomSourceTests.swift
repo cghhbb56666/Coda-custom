@@ -40,6 +40,39 @@ struct CustomSourceTests {
         #expect(CustomSourceStore.header(of: "const a = 1 /* @name Late */").isEmpty)
     }
 
+    /// Only GitHub addresses that serve the script itself auto-update;
+    /// repository and blob pages are HTML.
+    @Test func gitHubScriptURLs() {
+        #expect(CustomSourceStore.isGitHubScriptURL(
+            URL(string: "https://raw.githubusercontent.com/a/b/main/source.js")!))
+        #expect(CustomSourceStore.isGitHubScriptURL(
+            URL(string: "https://github.com/a/b/releases/download/v1/source.js")!))
+        #expect(CustomSourceStore.isGitHubScriptURL(
+            URL(string: "https://github.com/a/b/raw/main/source.js")!))
+        #expect(!CustomSourceStore.isGitHubScriptURL(
+            URL(string: "https://github.com/a/b/blob/main/source.js")!))
+        #expect(!CustomSourceStore.isGitHubScriptURL(
+            URL(string: "https://github.com/a/b")!))
+        #expect(!CustomSourceStore.isGitHubScriptURL(
+            URL(string: "https://example.com/source.js")!))
+    }
+
+    /// A song's proven source survives a relaunch (the pin, not the address).
+    @Test @MainActor func chosenSourcePersists() async throws {
+        let file = FileManager.default.temporaryDirectory
+            .appendingPathComponent("chosen-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let query = AudioSourceQuery(origin: .netease, title: "歌", artists: ["歌手"],
+                                     album: "", durationMS: 200_000)
+        let pin = CustomSourcePin(sourceID: "s1", sourceName: "源", platform: "wy", token: "master")
+        CustomSourceResults(chosenFileURL: file).choose(query, pin)
+        // The write is detached; give it a moment to land.
+        for _ in 0..<50 where !FileManager.default.fileExists(atPath: file.path) {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        #expect(CustomSourceResults(chosenFileURL: file).lastChosen(query) == pin)
+    }
+
     @Test func runsAnLXScript() async throws {
         let runtime = LXScriptRuntime(name: "fixture")
         defer { runtime.close() }

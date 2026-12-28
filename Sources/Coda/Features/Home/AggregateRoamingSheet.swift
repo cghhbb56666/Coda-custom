@@ -50,7 +50,7 @@ struct AggregateRoamingBannerCard: View {
                                         .foregroundStyle(Theme.accent)
                                 }
                             }
-                            Text("融合 \(roaming.activeSourcesSummary) 推荐池，去重交错无限连播")
+                            Text(roaming.activeSourcesSummary)
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
@@ -63,6 +63,26 @@ struct AggregateRoamingBannerCard: View {
                 .disabled(roaming.isLoading)
 
                 Button {
+                    Task { await roaming.refreshBatch(in: player) }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "arrow.triangle.2.circlepath")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text("换一批")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .foregroundStyle(Theme.accent)
+                    .padding(.horizontal, 10)
+                    .frame(height: 34)
+                    .background(Theme.accent.opacity(0.12), in: Capsule())
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .disabled(roaming.isLoading)
+                .help("换一批聚合漫游歌曲")
+                .accessibilityLabel("换一批聚合漫游歌曲")
+
+                Button {
                     showConfigSheet = true
                 } label: {
                     Image(systemName: "slider.horizontal.3")
@@ -70,6 +90,7 @@ struct AggregateRoamingBannerCard: View {
                         .foregroundStyle(.secondary)
                         .frame(width: 34, height: 34)
                         .background(Color.primary.opacity(0.07), in: Circle())
+                        .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
                 .help("配置聚合漫游平台与模式")
@@ -103,7 +124,7 @@ struct AggregateRoamingConfigSheet: View {
             List {
                 Section {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("把所有已启用音乐平台的私人 FM、每日推荐与猜你喜欢自动去重混合，一键开启全平台随机电台。")
+                        Text("把所有已启用音乐平台的私人漫游、每日推荐、猜你喜欢、专属好歌与雷达歌单自动去重混合，一键开启全平台随机电台；队列将尽时自动续取，点「换一批」整批换新。")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         HStack(spacing: 10) {

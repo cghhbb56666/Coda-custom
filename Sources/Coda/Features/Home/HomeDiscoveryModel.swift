@@ -36,11 +36,25 @@ final class HomeDiscoveryModel: ObservableObject {
         self.availableSlots = availableSlots
     }
 
+    /// Last launch's shelves, shown at once while the fresh load runs
+    /// behind them. The first load keeps them (only a later account
+    /// change clears), and a failed slot keeps its cached shelf.
+    func restore(_ cached: [Slot: Content]) {
+        guard !cached.isEmpty else { return }
+        contents = cached
+        loadingSlots.subtract(cached.keys)
+        failedSlots = []
+    }
+
     func load(loggedIn: Bool, force: Bool = false, now: Date = Date()) async {
         let binding = MusicProviderContext.shared.authenticationKey
         if binding != authentication {
+            // The first load after a restore keeps the cached shelves:
+            // they are keyed to this account already.
+            if authentication != nil {
+                contents = [:]; failedSlots = []; fetchedAt = nil; request = nil
+            }
             authentication = binding
-            contents = [:]; failedSlots = []; fetchedAt = nil; request = nil
         }
         if !force {
             guard request == nil else { return }

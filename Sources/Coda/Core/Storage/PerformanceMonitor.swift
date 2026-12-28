@@ -9,7 +9,7 @@ import AppKit
 
 /// 性能记录：把发热、耗电与卡顿的线索写进运行日志（分类“性能”）。
 ///
-/// - 每 30 秒采样一次进程 CPU 时间、各线程 CPU、GPU 时间、能耗、唤醒次数与内存；
+/// - 每 60 秒采样一次进程 CPU 时间、各线程 CPU、GPU 时间、能耗、唤醒次数与内存；
 ///   每 5 分钟、前后台切换或温度等级变化时写一行摘要，附上当时的播放、动画、
 ///   帧率与主线程卡顿情况。单次采样 CPU 明显偏高时立即写一行警告并列出最忙的线程。
 /// - 帧率：滚动期间临时挂一个显示链接测量（iOS 为跟踪模式，macOS 为实时滚动），
@@ -23,7 +23,7 @@ import AppKit
 public final class PerformanceMonitor {
     public static let shared = PerformanceMonitor()
 
-    private static let sampleInterval: TimeInterval = 30
+    private static let sampleInterval: TimeInterval = 60
     private static let summaryInterval: TimeInterval = 300
 
     private var timer: Timer?
@@ -65,7 +65,7 @@ public final class PerformanceMonitor {
             MainActor.assumeIsolated { PerformanceMonitor.shared.tick() }
         }
         // 允许系统把采样与其他唤醒合并，记录器自己不增加额外唤醒。
-        timer.tolerance = 5
+        timer.tolerance = 15
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
     }

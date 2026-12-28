@@ -322,6 +322,11 @@ enum QualityRace {
     static let spatialWindow: TimeInterval = 3
     /// How long a slow answer that meets the goal waits for a quick one.
     static let slowGrace: TimeInterval = 2
+    /// How long an answer that meets the goal but not the wanted tier itself
+    /// (high-resolution lossless under a master request) waits for the tier
+    /// above it, so a lower tier does not win just by answering first. Ends
+    /// early once every source has answered.
+    static let tierGrace: TimeInterval = 1.2
     /// How much earlier than the race around it a nested race ends, so its
     /// best answer arrives while the outer race is still waiting.
     static let nestedLead: TimeInterval = 0.2
@@ -493,22 +498,32 @@ enum QualityRace {
                     if let catchUp, index < catchUp.lead { leadAnswered += 1 }
                     if case .found(let value, let served) = answer {
                         let slow = isSlow?(value) == true
-                        if goal.meets(served), !slow { return (index, answers) }
-                        // Only reached with the spatial mix wanted, or for a
-                        // slow answer: one meeting the goal, then the tier,
-                        // outranks every other one; a quick one beats a slow
-                        // one of the same rank.
-                        var rank = goal.meets(served) ? 200 : goal.meetsTier(served) ? 100
-                            : (served.map(DownloadSourceSearch.rank) ?? -1) * 2
+                        // Meets the goal but not the wanted tier itself
+                        // (hires under a master request): give the tier
+                        // above a short chance instead of winning on speed.
+                        let belowWanted = served.map {
+                            DownloadSourceSearch.rank($0) < DownloadSourceSearch.rank(goal.wanted)
+                        } ?? false
+                        if goal.meets(served), !slow, !belowWanted { return (index, answers) }
+                        // Only reached with the spatial mix wanted, a slow
+                        // answer, or one below the wanted tier: one meeting
+                        // the goal, then the tier, outranks every other one,
+                        // higher tiers first; a quick one beats a slow one
+                        // of the same rank.
+                        let servedRank = served.map(DownloadSourceSearch.rank) ?? -1
+                        var rank = goal.meets(served) ? 200 + servedRank * 2
+                            : goal.meetsTier(served) ? 100 + servedRank * 2
+                            : servedRank * 2
                         if !slow { rank += 1 }
                         if best == nil || rank > best!.rank { best = (index, rank) }
-                        if slow, goal.meets(served), !graceStarted {
+                        if goal.meets(served), slow || belowWanted, !graceStarted {
                             graceStarted = true
+                            let grace = slow ? slowGrace : tierGrace
                             group.addTask {
-                                try? await Task.sleep(nanoseconds: UInt64(max(0, slowGrace) * 1_000_000_000))
+                                try? await Task.sleep(nanoseconds: UInt64(max(0, grace) * 1_000_000_000))
                                 return .graceEnded
                             }
-                            // Look for a quick one while the slow one waits.
+                            // Look for a better one while this one waits.
                             startNext += 1
                         }
                     }

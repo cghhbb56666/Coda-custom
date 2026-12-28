@@ -60,6 +60,17 @@ final class HomeSongSuggestionsModel: ObservableObject {
     private var loadedContext: Context?
     private var requestedContext: Context?
 
+    /// Last launch's suggestions for this account, shown while the fresh
+    /// load runs; `load` keeps them visible for the same account.
+    func restore(liked: [Track], songs: [Track], seed: Track?, accountKey: String) {
+        guard !liked.isEmpty || !songs.isEmpty else { return }
+        likedTracks = liked
+        songTracks = songs
+        self.seed = seed
+        seedAccountID = accountKey
+        hasCompletedLoad = true
+    }
+
     /// Sidebar navigation reuses the current batch; manual refresh always calls `load`.
     func loadIfNeeded(context: Context, currentTrack: Track?) async {
         // A request started before the liked library arrived cannot produce liked

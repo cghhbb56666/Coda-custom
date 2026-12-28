@@ -766,6 +766,20 @@ final class FluidBackgroundNativeView: PlatformView {
     }
 
     fileprivate func step(_ display: CADisplayLink) {
+        // The link's rate was chosen when it started; a phone that heats
+        // up mid-song drops to the hot rate without waiting for a relayout.
+        let hot = ProcessInfo.processInfo.isLowPowerModeEnabled
+            || ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue
+        #if os(macOS)
+        let range = hot ? CAFrameRateRange(minimum: 8, maximum: 8, preferred: 8)
+            : CAFrameRateRange(minimum: 8, maximum: 12, preferred: 12)
+        if display.preferredFrameRateRange.maximum != range.maximum {
+            display.preferredFrameRateRange = range
+        }
+        #else
+        let fps = hot ? 8 : 12
+        if display.preferredFramesPerSecond != fps { display.preferredFramesPerSecond = fps }
+        #endif
         FrameMeter.record("动态背景", link: display)
         let now = CACurrentMediaTime()
         guard let lastTime else { self.lastTime = now; return }

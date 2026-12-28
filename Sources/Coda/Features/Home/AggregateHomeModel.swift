@@ -1,6 +1,92 @@
 import Combine
 import Foundation
 
+/// The aggregated home page as it last looked, per platform account, on
+/// disk: a cold start draws the cards and shelves from here at once and
+/// refreshes behind them, instead of a page of placeholders. Keyed by
+/// `provider:userID`, so another account never sees these songs.
+@MainActor
+enum AggregateHomeCache {
+    struct RadarDTO: Codable, Equatable {
+        var id: Int; var title: String; var subtitle: String?; var coverURL: String?
+    }
+    struct AlbumDTO: Codable, Equatable {
+        var id: Int; var name: String; var picUrl: String?; var artistName: String
+        var publishTime: Int; var size: Int; var subType: String?; var alias: [String]
+    }
+    struct ArtistDTO: Codable, Equatable {
+        var id: Int; var name: String; var picUrl: String?
+        var albumSize: Int; var musicSize: Int; var briefDesc: String?
+        var alias: [String]; var followed: Bool
+    }
+    enum DiscoveryDTO: Codable, Equatable {
+        case playlists([PlaylistSummary])
+        case songs([Track])
+    }
+    struct Snapshot: Codable, Equatable {
+        var savedAt: Date
+        var daily: [Track] = []
+        var radars: [RadarDTO] = []
+        var albums: [AlbumDTO] = []
+        var artists: [ArtistDTO] = []
+        var discovery: [String: DiscoveryDTO] = [:]
+        var liked: [Track] = []
+        var suggested: [Track] = []
+        var seed: Track?
+        var scenes: [QishuiListeningScene] = []
+
+        var hasContent: Bool {
+            !daily.isEmpty || !discovery.isEmpty || !albums.isEmpty
+                || !artists.isEmpty || !liked.isEmpty || !suggested.isEmpty
+        }
+    }
+
+    /// Older than this, yesterday's page is worse than placeholders.
+    static let lifetime: TimeInterval = 7 * 24 * 3600
+    private static let fileURL = CodaDirectories.caches("HomeCache")
+        .appendingPathComponent("aggregate-home.json")
+    private static var stored: [String: Snapshot]?
+    private static var lastWritten: Data?
+
+    private static func loadStored() -> [String: Snapshot] {
+        if let stored { return stored }
+        let decoded = (try? Data(contentsOf: fileURL))
+            .flatMap { try? JSONDecoder().decode([String: Snapshot].self, from: $0) } ?? [:]
+        stored = decoded
+        return decoded
+    }
+
+    static func snapshot(for id: String) -> Snapshot? {
+        guard let snapshot = loadStored()[id],
+              Date().timeIntervalSince(snapshot.savedAt) < lifetime,
+              snapshot.hasContent else { return nil }
+        return snapshot
+    }
+
+    static func save(_ home: AggregateProviderHome) {
+        let snapshot = home.cachedSnapshot()
+        guard snapshot.hasContent else { return }
+        var all = loadStored()
+        // Unchanged content rewrites nothing; the timestamp only needs
+        // refreshing often enough to stay inside the lifetime.
+        if var existing = all[home.id], Date().timeIntervalSince(existing.savedAt) < 24 * 3600 {
+            existing.savedAt = snapshot.savedAt
+            if existing == snapshot { return }
+        }
+        all[home.id] = snapshot
+        // Keep the newest handful of accounts; the rest is dead weight.
+        if all.count > 12 {
+            let keep = Set(all.sorted { $0.value.savedAt > $1.value.savedAt }.prefix(12).map(\.key))
+            all = all.filter { keep.contains($0.key) }
+        }
+        stored = all
+        guard let data = try? JSONEncoder().encode(all), data != lastWritten else { return }
+        lastWritten = data
+        let url = fileURL
+        Task.detached(priority: .utility) { try? data.write(to: url, options: .atomic) }
+    }
+}
+
 /// One enabled platform's recommendations on the aggregated home page.
 @MainActor
 final class AggregateProviderHome: ObservableObject, Identifiable {
@@ -38,6 +124,70 @@ final class AggregateProviderHome: ObservableObject, Identifiable {
             ? QishuiListeningScene.kept(QishuiSceneCache.load(userID: userID)) : []
         scenes = saved
         isLoadingScenes = saved.isEmpty
+        // Cold start: last launch's page draws at once, the load behind
+        // it refreshes every part and replaces what changed.
+        if let snapshot = AggregateHomeCache.snapshot(for: id) {
+            daily = snapshot.daily
+            if !daily.isEmpty { settledParts.insert(.daily) }
+            radars = snapshot.radars.map {
+                RadarPlaylist(id: $0.id, title: $0.title, subtitle: $0.subtitle, coverURL: $0.coverURL)
+            }
+            if !radars.isEmpty { settledParts.insert(.radars) }
+            albums = snapshot.albums.map {
+                AlbumSummary(id: $0.id, name: $0.name, picUrl: $0.picUrl, artistName: $0.artistName,
+                             publishTime: $0.publishTime, size: $0.size, subType: $0.subType, alias: $0.alias)
+            }
+            artists = snapshot.artists.map {
+                ArtistSummary(id: $0.id, name: $0.name, picUrl: $0.picUrl, albumSize: $0.albumSize,
+                              musicSize: $0.musicSize, briefDesc: $0.briefDesc, alias: $0.alias,
+                              followed: $0.followed)
+            }
+            var restored: [HomeDiscoverySlot: HomeDiscoveryContent] = [:]
+            for (slot, content) in snapshot.discovery {
+                switch content {
+                case .playlists(let items): restored[HomeDiscoverySlot(slot)] = .playlists(items)
+                case .songs(let tracks): restored[HomeDiscoverySlot(slot)] = .songs(tracks)
+                }
+            }
+            discovery.restore(restored)
+            suggestions.restore(liked: snapshot.liked, songs: snapshot.suggested,
+                                seed: snapshot.seed, accountKey: id)
+            if scenes.isEmpty, !snapshot.scenes.isEmpty {
+                scenes = QishuiListeningScene.kept(snapshot.scenes)
+                isLoadingScenes = scenes.isEmpty
+            }
+        }
+    }
+
+    /// This page as the disk cache keeps it, lists capped to what the
+    /// page shows so the file stays small.
+    func cachedSnapshot() -> AggregateHomeCache.Snapshot {
+        var snapshot = AggregateHomeCache.Snapshot(savedAt: Date())
+        snapshot.daily = Array(daily.prefix(60))
+        snapshot.radars = radars.prefix(20).map {
+            .init(id: $0.id, title: $0.title, subtitle: $0.subtitle, coverURL: $0.coverURL)
+        }
+        snapshot.albums = albums.prefix(30).map {
+            .init(id: $0.id, name: $0.name, picUrl: $0.picUrl, artistName: $0.artistName,
+                  publishTime: $0.publishTime, size: $0.size, subType: $0.subType, alias: $0.alias)
+        }
+        snapshot.artists = artists.prefix(60).map {
+            .init(id: $0.id, name: $0.name, picUrl: $0.picUrl, albumSize: $0.albumSize,
+                  musicSize: $0.musicSize, briefDesc: $0.briefDesc, alias: $0.alias, followed: $0.followed)
+        }
+        for (slot, content) in discovery.contents {
+            switch content {
+            case .playlists(let items):
+                snapshot.discovery[slot.rawValue] = .playlists(Array(items.prefix(40)))
+            case .songs(let tracks):
+                snapshot.discovery[slot.rawValue] = .songs(Array(tracks.prefix(50)))
+            }
+        }
+        snapshot.liked = Array(suggestions.likedTracks.prefix(40))
+        snapshot.suggested = Array(suggestions.songTracks.prefix(40))
+        snapshot.seed = suggestions.seed
+        snapshot.scenes = scenes
+        return snapshot
     }
 
     var dailyTitle: String { Self.dailyTitle(of: provider) }
@@ -77,6 +227,7 @@ final class AggregateProviderHome: ObservableObject, Identifiable {
                 _ = await (songs, shelves, similar, radar, catalog, modes)
             }.value
         }
+        AggregateHomeCache.save(self)
     }
 
     /// Kuwo's daily songs need no account, so its card shows signed out too.
@@ -209,6 +360,7 @@ final class AggregateProviderHome: ObservableObject, Identifiable {
             if force { await suggestions.load(context: context, currentTrack: current) }
             else { await suggestions.loadIfNeeded(context: context, currentTrack: current) }
         }
+        AggregateHomeCache.save(self)
     }
 }
 

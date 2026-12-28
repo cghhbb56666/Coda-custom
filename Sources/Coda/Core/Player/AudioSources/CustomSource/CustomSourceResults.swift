@@ -7,7 +7,9 @@ import Foundation
 /// the page opens without asking anything.
 ///
 /// Addresses are not written to disk: they expire within minutes and carry
-/// the server's signature.
+/// the server's signature. Which script, platform and tier last served a
+/// song is: that pin (never the address) persists, so the next play of the
+/// song asks its proven source first.
 @MainActor
 final class CustomSourceResults: ObservableObject {
     static let shared = CustomSourceResults()
@@ -16,8 +18,12 @@ final class CustomSourceResults: ObservableObject {
     nonisolated static let addressLifetime: TimeInterval = 10 * 60
     /// How long a failure is believed.
     nonisolated static let failureLifetime: TimeInterval = 10 * 60
+    /// How long a song's proven source is remembered across launches.
+    nonisolated static let chosenLifetime: TimeInterval = 90 * 24 * 3600
     /// Records kept at most; the least recently used go first.
     nonisolated static let capacity = 500
+    /// Songs whose proven source is kept at most; the oldest go first.
+    nonisolated static let chosenCapacity = 2000
 
     /// A found address, with what its first bytes said.
     struct Found: Sendable, Equatable {
@@ -58,6 +64,35 @@ final class CustomSourceResults: ObservableObject {
     private var unplayable: [Key: Date] = [:]
     /// The pin each song last played from, tried first next time.
     private var chosen: [String: (pin: CustomSourcePin, at: Date)] = [:]
+    private let chosenFileURL: URL?
+
+    private struct StoredChoice: Codable {
+        var pin: CustomSourcePin
+        var at: Date
+    }
+
+    /// - Parameter chosenFileURL: nil keeps the proven sources in memory
+    ///   only (tests).
+    init(chosenFileURL: URL? = CodaDirectories.applicationSupport("CustomSources")
+        .appendingPathComponent("chosen-sources.json")) {
+        self.chosenFileURL = chosenFileURL
+        if let chosenFileURL, let data = try? Data(contentsOf: chosenFileURL),
+           let stored = try? JSONDecoder().decode([String: StoredChoice].self, from: data) {
+            let cutoff = Date().addingTimeInterval(-Self.chosenLifetime)
+            chosen = stored.filter { $0.value.at > cutoff }
+                .mapValues { (pin: $0.pin, at: $0.at) }
+        }
+    }
+
+    private func saveChosen() {
+        guard let chosenFileURL else { return }
+        let snapshot = chosen.mapValues { StoredChoice(pin: $0.pin, at: $0.at) }
+        Task.detached(priority: .utility) {
+            if let data = try? JSONEncoder().encode(snapshot) {
+                try? data.write(to: chosenFileURL, options: .atomic)
+            }
+        }
+    }
 
     nonisolated static func song(_ query: AudioSourceQuery) -> String {
         "\(query.title)|\(query.artists.joined(separator: "/"))|\(query.durationMS / 1000)"
@@ -89,10 +124,11 @@ final class CustomSourceResults: ObservableObject {
         return found
     }
 
-    /// The pin the song last played from, while its address may still work.
+    /// The pin the song last played from: its proven script, platform and
+    /// tier, remembered across launches (the address itself is not).
     func lastChosen(_ query: AudioSourceQuery) -> CustomSourcePin? {
         guard let entry = chosen[Self.song(query)],
-              Date().timeIntervalSince(entry.at) < Self.addressLifetime else { return nil }
+              Date().timeIntervalSince(entry.at) < Self.chosenLifetime else { return nil }
         return entry.pin
     }
 
@@ -126,10 +162,17 @@ final class CustomSourceResults: ObservableObject {
     /// The pin a song is playing from.
     func choose(_ query: AudioSourceQuery, _ pin: CustomSourcePin) {
         chosen[Self.song(query)] = (pin, Date())
-        if chosen.count > Self.capacity {
-            let cutoff = Date().addingTimeInterval(-Self.addressLifetime)
+        if chosen.count > Self.chosenCapacity {
+            let cutoff = Date().addingTimeInterval(-Self.chosenLifetime)
             chosen = chosen.filter { $0.value.at > cutoff }
+            if chosen.count > Self.chosenCapacity {
+                let excess = chosen.count - Self.chosenCapacity
+                for song in chosen.sorted(by: { $0.value.at < $1.value.at }).prefix(excess).map(\.key) {
+                    chosen[song] = nil
+                }
+            }
         }
+        saveChosen()
     }
 
     /// The address stopped working (an expired link, say): asked again next time.
@@ -149,7 +192,7 @@ final class CustomSourceResults: ObservableObject {
             !(key.song == song && key.sourceID == pin.sourceID && key.platform == pin.platform
               && (wholePlatform || key.token == pin.token))
         }
-        if chosen[song]?.pin == pin { chosen[song] = nil }
+        if chosen[song]?.pin == pin { chosen[song] = nil; saveChosen() }
         if unplayable.count > Self.capacity {
             unplayable = unplayable.filter { now.timeIntervalSince($0.value) < Self.failureLifetime }
         }
