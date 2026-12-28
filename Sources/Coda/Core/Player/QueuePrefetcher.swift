@@ -90,8 +90,9 @@ final class QueuePrefetcher {
 
     /// Only a free, unmetered network and a device not saving power fill the
     /// cache ahead of time.
-    nonisolated static func permits(network: DownloadNetworkState, lowPower: Bool) -> Bool {
-        network.connected && !network.expensive && !network.constrained && !lowPower
+    nonisolated static func permits(network: DownloadNetworkState, lowPower: Bool,
+                                    thermalSerious: Bool = false) -> Bool {
+        network.connected && !network.expensive && !network.constrained && !lowPower && !thermalSerious
     }
 
     /// - Parameter held: playback is buffering. The window keeps its place

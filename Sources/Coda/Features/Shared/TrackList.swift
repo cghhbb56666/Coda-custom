@@ -813,7 +813,7 @@ final class SpectrumBarsView: PlatformView {
         guard timer == nil else { return }
         startedAt = CACurrentMediaTime()
         // Common mode so the bars keep moving while a list is being scrolled.
-        let timer = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: 1.0 / 15, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.tick() }
         }
         RunLoop.main.add(timer, forMode: .common)
@@ -832,9 +832,15 @@ final class SpectrumBarsView: PlatformView {
         let live: Bool
         switch spectrum.tapState {
         case .tapped:
-            // Samples may still be a few hundred milliseconds out while the
-            // source buffers. Hold still through that rather than animating,
-            // which reads as a glitch right as a song starts.
+            // Sampling is off outside the now-playing page (power); the
+            // decorative sine stands in there. Samples may also still be a
+            // few hundred milliseconds out while the source buffers: hold
+            // still through that rather than animating, which reads as a
+            // glitch right as a song starts.
+            if !AudioSpectrum.isSamplingEnabled {
+                live = false
+                break
+            }
             live = spectrum.isLive
             guard live else {
                 apply(scaleForAll: Self.minHeight / Self.maxHeight)

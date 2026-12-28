@@ -280,6 +280,7 @@ final class PlayerService: ObservableObject {
     }
     @Published var showNowPlaying = false {
         didSet {
+            syncSpectrumSamplingEnabled()
             if showNowPlaying, clockIsActive {
                 updateLyricsCursor(at: livePlaybackTime)
                 startClockSampling()
@@ -1218,7 +1219,10 @@ final class PlayerService: ObservableObject {
 
     private func syncSpectrumSamplingEnabled() {
         #if os(iOS)
-        let visible = UIApplication.shared.applicationState != .background
+        // The FFT only feeds the now-playing fluid background; the track-list
+        // bars fall back to their decorative sine without it. Sampling all
+        // the time the app is foregrounded was pure heat while browsing.
+        let visible = UIApplication.shared.applicationState != .background && showNowPlaying
         #else
         let visible = MainWindowVisibility.shared.isVisible
         #endif
@@ -2670,7 +2674,9 @@ final class PlayerService: ObservableObject {
     private func updatePrefetch() {
         guard isPlaying, SettingsManager.shared.enableAudioCache,
               let current = currentTrack,
-              QueuePrefetcher.permits(network: networkState, lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled)
+              QueuePrefetcher.permits(network: networkState, lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled,
+                                          thermalSerious: ProcessInfo.processInfo.thermalState.rawValue
+                                              >= ProcessInfo.ThermalState.serious.rawValue)
         else { cancelQishuiPrefetch(); queuePrefetcher.update(nil); return }
         if current.platformSong?.source == .qishui {
             queuePrefetcher.update(nil)

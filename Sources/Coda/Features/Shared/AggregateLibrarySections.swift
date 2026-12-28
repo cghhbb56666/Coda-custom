@@ -132,6 +132,12 @@ struct AggregateLibrarySections: View {
     private var inset: CGFloat { insetsHeaders ? Theme.Layout.contentInset : 0 }
 
     var body: some View {
+        // 全平台收藏 leads the library, above the playlist grid; it stays
+        // visible even with nothing checked so its settings stay reachable.
+        if !AllPlatformFavoritesStore.shared.allEntries().isEmpty {
+            AllPlatformFavoritesCard()
+                .padding(.horizontal, inset)
+        }
         playlistSection
         if !collections.albums.isEmpty { albumSection }
     }

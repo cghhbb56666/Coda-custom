@@ -165,7 +165,7 @@ private struct KaraokeLineContent {
 
 #if os(macOS)
 /// The host for a karaoke line: draws the line, and runs a display link that
-/// redraws the moving glyphs at up to 60 fps while the wipe is advancing.
+/// redraws the moving glyphs at up to 30 fps while the wipe is advancing.
 final class KaraokeLineView: NSView {
     private var content = KaraokeLineContent()
     private var playing = false
@@ -282,7 +282,7 @@ final class KaraokeLineView: NSView {
         let link = displayLink(target: linkTarget, selector: #selector(MacKaraokeLineLinkTarget.step(_:)))
         // The link alone sets the cadence: a second timer check here dropped
         // every callback that arrived a fraction early, halving the rate.
-        link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 20, maximum: 30, preferred: 30)
         link.add(to: .main, forMode: .common)
         displayLink = link
     }
@@ -314,7 +314,7 @@ private final class MacKaraokeLineLinkTarget: NSObject {
 }
 #else
 /// The host for a karaoke line: draws the line, and runs a display link that
-/// redraws the moving glyphs at up to 60 fps while the wipe is advancing.
+/// redraws the moving glyphs at up to 30 fps while the wipe is advancing.
 @MainActor
 private final class KaraokeLineLinkTarget: NSObject {
     weak var view: KaraokeLineView?
@@ -424,7 +424,7 @@ final class KaraokeLineView: UIView {
         let link = CADisplayLink(target: linkTarget, selector: #selector(KaraokeLineLinkTarget.step(_:)))
         // The link alone sets the cadence: a second timer check here dropped
         // every callback that arrived a fraction early, halving the rate.
-        link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 20, maximum: 30, preferred: 30)
         link.add(to: .main, forMode: .common)
         displayLink = link
     }

@@ -409,7 +409,9 @@ private final class MixCloudsView: PlatformView {
         #else
         let ancestorHidden = false
         #endif
-        guard provider != nil, window != nil, !ancestorHidden, !reduceMotion, !ProcessInfo.processInfo.isLowPowerModeEnabled else {
+        guard provider != nil, window != nil, !ancestorHidden, !reduceMotion,
+              !ProcessInfo.processInfo.isLowPowerModeEnabled,
+              ProcessInfo.processInfo.thermalState.rawValue < ProcessInfo.ThermalState.serious.rawValue else {
             stopFlow()
             return
         }
