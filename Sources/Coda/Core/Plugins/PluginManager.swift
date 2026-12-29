@@ -578,17 +578,49 @@ final class PluginManager: ObservableObject {
         return try await stage(data, origin: origin, expectedSHA256: expectedSHA256)
     }
 
+    /// GitHub raw often times out on a direct connection (2026-12-29: the
+    /// plugin index loaded but installing timed out, "The request timed
+    /// out."), so a raw address is fetched through the jsDelivr mirrors of
+    /// the same repository first and only then directly — installing a
+    /// plugin must not need a VPN. The package's SHA-256 from the index is
+    /// still checked in `stage`, so a mirror cannot substitute content.
+    private nonisolated static func downloadCandidates(_ url: URL) -> [URL] {
+        var candidates: [URL] = []
+        if url.host == "raw.githubusercontent.com" {
+            let parts = url.pathComponents.filter { $0 != "/" }
+            if parts.count >= 4 {
+                let owner = parts[0], repo = parts[1], branch = parts[2]
+                let path = parts[3...].joined(separator: "/")
+                for host in ["cdn.jsdelivr.net", "fastly.jsdelivr.net"] {
+                    if let mirror = URL(string: "https://\(host)/gh/\(owner)/\(repo)@\(branch)/\(path)") {
+                        candidates.append(mirror)
+                    }
+                }
+            }
+        }
+        if !candidates.contains(url) { candidates.append(url) }
+        return candidates
+    }
+
     private nonisolated static func download(_ url: URL) async throws -> Data {
         let configuration = URLSessionConfiguration.ephemeral
-        configuration.timeoutIntervalForRequest = 30
+        configuration.timeoutIntervalForRequest = 15
         let session = URLSession(configuration: configuration)
         defer { session.finishTasksAndInvalidate() }
-        let (data, response) = try await session.data(from: url)
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-            throw InstallError.download("HTTP \((response as? HTTPURLResponse)?.statusCode ?? 0)")
+        var lastError: Error?
+        for candidate in downloadCandidates(url) {
+            do {
+                let (data, response) = try await session.data(from: candidate)
+                guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+                    throw InstallError.download("HTTP \((response as? HTTPURLResponse)?.statusCode ?? 0)")
+                }
+                guard data.count <= PluginArchive.sizeLimit else { throw PluginArchive.Failure.tooLarge }
+                return data
+            } catch {
+                lastError = error
+            }
         }
-        guard data.count <= PluginArchive.sizeLimit else { throw PluginArchive.Failure.tooLarge }
-        return data
+        throw lastError ?? InstallError.download(String(localized: "下载失败"))
     }
 
     /// `synced`: another device uninstalled it, so this one has nothing to tell.

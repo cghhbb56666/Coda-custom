@@ -573,12 +573,20 @@ final class SettingsManager: ObservableObject {
     }
     private init() {
         let defaults = UserDefaults.standard
-        let storedQuality = defaults.string(forKey: Keys.quality).flatMap(AudioQuality.init) ?? .exhigh
+        // A fresh install asks for the master tier on both networks
+        // (2026-12-29: a reinstall came up at lossless with no master
+        // anywhere); a stored preference is never overridden.
+        let hasStoredQuality = [Keys.quality, Keys.highestQuality, Keys.wifiQuality, Keys.cellularQuality]
+            .contains { defaults.object(forKey: $0) != nil }
+        let storedQuality = defaults.string(forKey: Keys.quality).flatMap(AudioQuality.init)
+            ?? (hasStoredQuality ? .exhigh : .jymaster)
         let storedHighest = defaults.bool(forKey: Keys.highestQuality)
         audioQuality = storedQuality
         alwaysHighestAudioQuality = storedHighest
         // Both networks start from the single preference older versions kept.
-        let legacyLevel = PlaybackQualityLevel(quality: storedQuality, alwaysHighest: storedHighest)
+        let legacyLevel = hasStoredQuality
+            ? PlaybackQualityLevel(quality: storedQuality, alwaysHighest: storedHighest)
+            : .master
         let wifiLevel = defaults.string(forKey: Keys.wifiQuality).flatMap(PlaybackQualityLevel.init) ?? legacyLevel
         wifiPlaybackQuality = wifiLevel
         cellularPlaybackQuality = defaults.string(forKey: Keys.cellularQuality).flatMap(PlaybackQualityLevel.init) ?? legacyLevel
