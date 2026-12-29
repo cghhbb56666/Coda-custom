@@ -6,6 +6,9 @@ import SwiftUI
 struct MotionCover: Equatable {
     let url: URL
     let base: Color
+    /// Width / height of the video; square official covers (NetEase/QQ)
+    /// are fitted, not cropped into the 3:4 immersive frame.
+    var aspect: Double = 0.75
 
     /// The video's bottom edge, darkened until white text reads on it.
     static func load(_ url: URL) async -> MotionCover? {
@@ -20,7 +23,8 @@ struct MotionCover: Equatable {
                                       bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
         context.interpolationQuality = .medium
         context.draw(edge, in: CGRect(x: 0, y: 0, width: 1, height: 1))
-        return MotionCover(url: url, base: readable(pixel.prefix(3).map { Double($0) / 255 }))
+        return MotionCover(url: url, base: readable(pixel.prefix(3).map { Double($0) / 255 }),
+                           aspect: frame.height > 0 ? Double(frame.width) / Double(frame.height) : 0.75)
     }
 
     /// Scales the colour down to a relative luminance of 0.16, where white
@@ -39,34 +43,46 @@ struct MotionCover: Equatable {
 final class MotionCoverModel: ObservableObject {
     @Published private(set) var cover: MotionCover?
     @Published private var isReady = false
-    private var album: AlbumRef?
+    private var artworkKey: String?
     private let store: MotionCoverStore
+    private let officialStore: OfficialDynamicCoverStore
 
-    init() { store = .shared }
+    init() { store = .shared; officialStore = .shared }
 
     /// Runs inside the view's task; a track change cancels the wait, not the
     /// lookup itself.
     func load(_ track: Track?) async {
-        guard let track else { album = nil; return show(nil) }
-        let saved = store.cached(for: track)
-        album = track.album
-        // The next song of the album keeps the video running.
-        if let saved, saved == cover?.url { return objectWillChange.send() }
-        show(nil)
-        if saved == nil {
-            // Skipping through songs should not search for each of them.
-            do { try await Task.sleep(for: .milliseconds(600)) } catch { return }
+        guard let track else { artworkKey = nil; return show(nil) }
+        let key = MotionCoverStore.artworkKey(track)
+        let token = CoverWorkGate.noteTrack(key: key)
+        artworkKey = key
+        // Cache first, Apple then NetEase/QQ official (Meowlody order).
+        if let saved = store.cached(for: track) ?? officialStore.cached(for: track) {
+            if saved == cover?.url { return objectWillChange.send() }
+            show(nil)
+            let loaded = await MotionCover.load(saved)
+            guard !Task.isCancelled, artworkKey == key else { return }
+            show(loaded)
+            return
         }
-        guard let url = await store.video(for: track), !Task.isCancelled else { return }
+        show(nil)
+        // Skipping through songs should not search for each of them.
+        guard await CoverWorkGate.waitUntilSettled(token, minimumDelay: 0.5) else { return }
+        var url = await store.video(for: track, token: token)
+        if url == nil, !token.isCancelled {
+            url = await officialStore.video(for: track, token: token)
+        }
+        guard let url, !Task.isCancelled, artworkKey == key else { return }
         let loaded = await MotionCover.load(url)
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, artworkKey == key else { return }
         show(loaded)
     }
 
     /// Whether the video can stand in for this song's cover right now; false
     /// for the moment between a track change and the lookup it starts.
     func isReady(for track: Track?) -> Bool {
-        isReady && cover != nil && album != nil && album == track?.album
+        guard let track else { return false }
+        return isReady && cover != nil && artworkKey == MotionCoverStore.artworkKey(track)
     }
 
     func markReady(_ cover: MotionCover) {
@@ -94,7 +110,7 @@ struct NowPlayingMotionCover: View {
             let height = min(width * 4 / 3, geometry.size.height)
             ZStack(alignment: .top) {
                 cover.base
-                LoopingVideo(url: cover.url, playing: playing, onReady: onReady)
+                LoopingVideo(url: cover.url, playing: playing, fit: cover.aspect > 0.9, onReady: onReady)
                     .frame(width: width, height: height)
                     .mask {
                         LinearGradient(stops: [.init(color: .black, location: 0.58),
@@ -117,12 +133,14 @@ struct NowPlayingMotionCover: View {
 private struct LoopingVideo: UIViewRepresentable {
     let url: URL
     let playing: Bool
+    var fit = false
     let onReady: () -> Void
 
-    func makeUIView(context: Context) -> LoopingVideoView { LoopingVideoView(url: url) }
+    func makeUIView(context: Context) -> LoopingVideoView { LoopingVideoView(url: url, fit: fit) }
 
     func updateUIView(_ view: LoopingVideoView, context: Context) {
         view.onReady = onReady
+        view.fit = fit
         view.playing = playing
     }
 
@@ -136,13 +154,17 @@ final class LoopingVideoView: UIView {
 
     var onReady: () -> Void = {}
     var playing = false { didSet { if playing != oldValue { apply() } } }
+    var fit = false {
+        didSet { (layer as? AVPlayerLayer)?.videoGravity = fit ? .resizeAspect : .resizeAspectFill }
+    }
 
     private let player = AVQueuePlayer()
     private var looper: AVPlayerLooper?
     private var readiness: NSKeyValueObservation?
     private var activation: NSObjectProtocol?
 
-    init(url: URL) {
+    init(url: URL, fit: Bool = false) {
+        self.fit = fit
         super.init(frame: .zero)
         player.isMuted = true
         player.allowsExternalPlayback = false
@@ -150,7 +172,7 @@ final class LoopingVideoView: UIView {
         player.audiovisualBackgroundPlaybackPolicy = .pauses
         looper = AVPlayerLooper(player: player, templateItem: AVPlayerItem(url: url))
         let layer = layer as! AVPlayerLayer
-        layer.videoGravity = .resizeAspectFill
+        layer.videoGravity = fit ? .resizeAspect : .resizeAspectFill
         layer.player = player
         readiness = layer.observe(\.isReadyForDisplay, options: [.initial, .new]) { [weak self] layer, _ in
             guard layer.isReadyForDisplay else { return }

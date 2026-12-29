@@ -81,13 +81,22 @@ enum LyricsMatching {
     /// `instrumental` is asked at most once; parsing a candidate is the
     /// expensive part of matching.
     private static func score(_ candidate: LyricsCandidate, for track: Track,
+                              preferredOrder: [LyricsSource]? = nil,
                               instrumental: () -> Bool) -> Double? {
         guard candidate.source != .automatic,
               let quality = qualityScore(candidate.response, duration: track.duration, track: track) else { return nil }
         // AMLL TTML is reviewed by hand and carries vocalists and background
         // vocals no other source has; it wins over equally matched platforms.
         let curated: Double = candidate.response.ttml != nil ? 4 : 0
-        if candidate.matchedByID { return 100 + quality + curated }
+        // Light user-order preference bonus (up to +6 for rank 0, 0 for last):
+        // large quality gaps still win, while closely matched sources
+        // consistently follow the user's ranking (0.1.706).
+        let orderBonus: Double = {
+            guard let order = preferredOrder, order.count > 1,
+                  let idx = order.firstIndex(of: candidate.source) else { return 0 }
+            return 6.0 * Double(order.count - 1 - idx) / Double(order.count - 1)
+        }()
+        if candidate.matchedByID { return 100 + quality + curated + orderBonus }
         guard let metadata = metadataScore(title: candidate.title, artists: candidate.artists, album: candidate.album,
                                            duration: candidate.duration, track: track,
                                            instrumental: instrumental()) else { return nil }
@@ -100,7 +109,7 @@ enum LyricsMatching {
         if let duration = candidate.duration, duration > 0, track.duration > 0 {
             durationPenalty = max(0, abs(duration - track.duration) - 3) * 3
         }
-        return metadata + quality + curated - durationPenalty
+        return metadata + quality + curated + orderBonus - durationPenalty
     }
 
     /// Each platform reports instrumentals its own way; providers translate
@@ -108,7 +117,8 @@ enum LyricsMatching {
     /// final word. Otherwise matched candidates vote: instrumental only when
     /// none of them has real lyrics, since an instrumental flag on a
     /// mismatched recording (an accompaniment upload) is the likelier error.
-    static func best(_ candidates: [LyricsCandidate], for track: Track) -> LyricsSelection? {
+    static func best(_ candidates: [LyricsCandidate], for track: Track,
+                     preferredOrder: [LyricsSource] = LyricsSource.providers) -> LyricsSelection? {
         let scored = candidates.compactMap { candidate -> (candidate: LyricsCandidate, score: Double, instrumental: Bool)? in
             // Parsed once for both the score and the vote below.
             var known: Bool?
@@ -118,17 +128,19 @@ enum LyricsMatching {
                 known = value
                 return value
             }
-            guard let score = score(candidate, for: track, instrumental: instrumental) else { return nil }
+            guard let score = score(candidate, for: track, preferredOrder: preferredOrder, instrumental: instrumental) else { return nil }
             return (candidate, score, instrumental())
         }
         if let native = scored.first(where: { $0.candidate.matchedByID && $0.instrumental }) {
             return LyricsSelection(source: native.candidate.source, response: native.candidate.response)
         }
+        let fallbackOrder = LyricsSource.providers
         let ranked = scored.sorted { lhs, rhs in
             if lhs.score != rhs.score { return lhs.score > rhs.score }
-            let order = LyricsSource.providers
-            let left = order.firstIndex(of: lhs.candidate.source) ?? order.count
-            let right = order.firstIndex(of: rhs.candidate.source) ?? order.count
+            let left = preferredOrder.firstIndex(of: lhs.candidate.source)
+                ?? (preferredOrder.count + (fallbackOrder.firstIndex(of: lhs.candidate.source) ?? fallbackOrder.count))
+            let right = preferredOrder.firstIndex(of: rhs.candidate.source)
+                ?? (preferredOrder.count + (fallbackOrder.firstIndex(of: rhs.candidate.source) ?? fallbackOrder.count))
             if left != right { return left < right }
             return lhs.candidate.id < rhs.candidate.id
         }

@@ -2063,6 +2063,7 @@ struct NowPlayingScrubber: View {
 private struct LyricsSourceMenu: View {
     @EnvironmentObject private var player: PlayerService
     @ObservedObject private var plugins = PluginManager.shared
+    @ObservedObject private var settings = SettingsManager.shared
 
     private var selectedSourceTitle: String {
         let mode = LyricsSource.saved(for: player.currentTrack?.id ?? 0)
@@ -2073,14 +2074,15 @@ private struct LyricsSourceMenu: View {
         return "当前：\(source.title) · \(format)"
     }
 
-    private var sources: [LyricsSource] {
+    private var groupedSources: (enabled: [LyricsSource], disabled: [LyricsSource]) {
         _ = plugins.lyricProviders
-        return LyricsSource.menuSources(including: [player.lyricsSource, player.resolvedLyricsSource].compactMap { $0 })
+        _ = settings.lyricsSourceOrder
+        _ = settings.disabledLyricsSources
+        return LyricsSource.orderedMenuSources(including: [player.lyricsSource, player.resolvedLyricsSource].compactMap { $0 })
     }
 
-    var body: some View {
-        Menu {
-            ForEach(sources) { source in
+    @ViewBuilder
+    private func sourceButton(_ source: LyricsSource) -> some View {
                 Button {
                     Task { await player.selectLyricsSource(source) }
                 } label: {
@@ -2096,6 +2098,20 @@ private struct LyricsSourceMenu: View {
                     } else {
                         Text(source.title)
                     }
+                }
+    }
+
+    var body: some View {
+        let grouped = groupedSources
+        Menu {
+            sourceButton(.automatic)
+            ForEach(grouped.enabled) { source in
+                sourceButton(source)
+            }
+            if !grouped.disabled.isEmpty {
+                Divider()
+                ForEach(grouped.disabled) { source in
+                    sourceButton(source)
                 }
             }
             if !selectedSourceTitle.isEmpty {

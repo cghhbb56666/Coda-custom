@@ -145,6 +145,7 @@ final class StorageSpaceModel: ObservableObject {
             case .imageCache:
                 try await images.clear()
                 MotionCoverStore.shared.clear()
+                OfficialDynamicCoverStore.shared.clear()
                 message = String(localized: "图片缓存已清除")
             case .musicCache:
                 try await AudioCache.shared.clear()

@@ -66,11 +66,15 @@ enum AudioSourceResolver {
                                    purpose: Purpose = .playback) async -> [any AudioSource] {
         let origin = AudioSourceID(platform: query.origin)
         let enabled = await enabledPlatforms()
+        let disabledPlatforms = await MainActor.run { SettingsManager.shared.disabledAudioPlatforms }
         var usable: [any AudioSource] = []
         let plugins = await MainActor.run { PluginManager.shared.foreignAudioSources }
         for source in plugins + platformSources where source.id != origin && !excluded.contains(source.id) {
             if purpose == .prefetch, wholeFileSources.contains(source.id) { continue }
-            if let platform = source.id.platform, !enabled.contains(platform) { continue }
+            if let platform = source.id.platform {
+                if !enabled.contains(platform) { continue }
+                if disabledPlatforms.contains(platform.rawValue) { continue }
+            }
             if await source.isAvailable() { usable.append(source) }
         }
         return usable
@@ -327,6 +331,10 @@ enum QualityRace {
     /// above it, so a lower tier does not win just by answering first. Ends
     /// early once every source has answered.
     static let tierGrace: TimeInterval = 1.2
+    /// How long a lower-priority ready answer waits for higher-priority
+    /// sources still in flight, so the user's source order (0.1.706) takes
+    /// effect without stalling playback.
+    static let defaultPriorityGrace: TimeInterval = 1.4
     /// How much earlier than the race around it a nested race ends, so its
     /// best answer arrives while the outer race is still waiting.
     static let nestedLead: TimeInterval = 0.2
@@ -417,6 +425,8 @@ enum QualityRace {
         case hedge(Int)
         /// A slow answer has waited long enough for a quick one.
         case graceEnded
+        /// A lower-priority ready answer has waited long enough for higher-priority ones.
+        case priorityGraceEnded
     }
 
     static func run<T: Sendable>(
@@ -449,7 +459,9 @@ enum QualityRace {
         initial: Int = .max,
         hedge: TimeInterval? = nil,
         catchUp: (lead: Int, seconds: TimeInterval)? = nil,
+        catchUpIndices: Set<Int>? = nil,
         slowGrace: TimeInterval = QualityRace.slowGrace,
+        priorityGrace: TimeInterval = 0,
         isSlow: (@Sendable (T) -> Bool)? = nil
     ) async -> (winner: Int?, answers: [Answer<T>?]) {
         guard !entries.isEmpty else { return (nil, []) }
@@ -487,15 +499,20 @@ enum QualityRace {
             var windowEnded = false
             var graceStarted = false
             var graceEnded = false
+            var priorityGraceStarted = false
+            var priorityGraceEnded = false
             var leadAnswered = 0
             var caughtUp = false
+            let leadSet: Set<Int>? = catchUp.map { catchUp in
+                catchUpIndices ?? Set(0..<min(catchUp.lead, entries.count))
+            }
             for await event in group {
                 var startNext = 0
                 switch event {
                 case .answered(let index, let answer):
                     answers[index] = answer
                     remaining -= 1
-                    if let catchUp, index < catchUp.lead { leadAnswered += 1 }
+                    if let leadSet, leadSet.contains(index) { leadAnswered += 1 }
                     if case .found(let value, let served) = answer {
                         let slow = isSlow?(value) == true
                         // Meets the goal but not the wanted tier itself
@@ -504,7 +521,27 @@ enum QualityRace {
                         let belowWanted = served.map {
                             DownloadSourceSearch.rank($0) < DownloadSourceSearch.rank(goal.wanted)
                         } ?? false
-                        if goal.meets(served), !slow, !belowWanted { return (index, answers) }
+                        if goal.meets(served), !slow, !belowWanted {
+                            // A lower-priority source that is ready waits a
+                            // short grace for higher-priority ones still in
+                            // flight (entries are in the user's order).
+                            let higherPending = priorityGrace > 0
+                                && (0..<index).contains { answers[$0] == nil }
+                            if !higherPending { return (index, answers) }
+                            let servedRank = served.map(DownloadSourceSearch.rank) ?? -1
+                            let rank = 300 + servedRank * 2 + 1
+                            if best == nil || rank > best!.rank || (rank == best!.rank && index < best!.index) {
+                                best = (index, rank)
+                            }
+                            if !priorityGraceStarted {
+                                priorityGraceStarted = true
+                                group.addTask {
+                                    try? await Task.sleep(nanoseconds: UInt64(max(0, priorityGrace) * 1_000_000_000))
+                                    return .priorityGraceEnded
+                                }
+                            }
+                            startNext += 1
+                        } else {
                         // Only reached with the spatial mix wanted, a slow
                         // answer, or one below the wanted tier: one meeting
                         // the goal, then the tier, outranks every other one,
@@ -515,7 +552,7 @@ enum QualityRace {
                             : goal.meetsTier(served) ? 100 + servedRank * 2
                             : servedRank * 2
                         if !slow { rank += 1 }
-                        if best == nil || rank > best!.rank { best = (index, rank) }
+                        if best == nil || rank > best!.rank || (rank == best!.rank && index < best!.index) { best = (index, rank) }
                         if goal.meets(served), slow || belowWanted, !graceStarted {
                             graceStarted = true
                             let grace = slow ? slowGrace : tierGrace
@@ -526,6 +563,7 @@ enum QualityRace {
                             // Look for a better one while this one waits.
                             startNext += 1
                         }
+                        }
                     }
                     // A failure or an answer short of the goal: look further.
                     startNext += 1
@@ -533,11 +571,20 @@ enum QualityRace {
                     windowEnded = true
                 case .graceEnded:
                     graceEnded = true
+                case .priorityGraceEnded:
+                    priorityGraceEnded = true
                 case .hedge(let round):
                     startNext = round == hedgeRound ? 1 : 0
                 }
-                if graceEnded, let best, best.rank >= 200 { return (best.index, answers) }
-                if let catchUp, !caughtUp, best != nil, leadAnswered >= min(catchUp.lead, entries.count) {
+                if let best, best.rank >= 300 {
+                    let higherPending = priorityGrace > 0
+                        && (0..<best.index).contains { answers[$0] == nil }
+                    if priorityGraceEnded || !higherPending {
+                        return (best.index, answers)
+                    }
+                }
+                if graceEnded, let best, best.rank >= 200, best.rank < 300 { return (best.index, answers) }
+                if let catchUp, let leadSet, !caughtUp, best != nil, leadAnswered >= leadSet.count {
                     caughtUp = true
                     deadline.pull(to: ContinuousClock.now + .seconds(max(0, catchUp.seconds)))
                 }

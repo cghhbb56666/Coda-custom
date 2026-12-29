@@ -2277,7 +2277,7 @@ final class PlayerService: ObservableObject {
         // the listener just picked is asked even when a copy is kept.
         let scope = DownloadManager.scope
         let offline = usesOfflineQueue
-        let activeProviders = LyricsSource.activeProviders
+        let activeProviders = LyricsSource.autoProviders
         var showedStored = false
         if offline || !userInitiated, let stored = await OfflineMetadataStore.shared.lyrics(trackID: track.id, scope: scope),
            offline || stored.requested == source.rawValue {
@@ -2316,13 +2316,13 @@ final class PlayerService: ObservableObject {
             resolvedLyricsSource = selection.source
             updateLyricsCursor(at: livePlaybackTime)
             await keepLyrics(OfflineLyrics(requested: source, selection: selection, checks: await checks.values,
-                                           activeProviders: LyricsSource.activeProviders), for: track)
+                                           activeProviders: LyricsSource.autoProviders), for: track)
         } catch {
             guard !Task.isCancelled, isCurrent() else { return }
             if (error as? AlternativeLyricsAPI.Failure) == .noMatch {
                 // "None found" is worth keeping too, so the song does not search again.
                 await keepLyrics(OfflineLyrics(requested: source, selection: nil, checks: await checks.values,
-                                               activeProviders: LyricsSource.activeProviders), for: track)
+                                               activeProviders: LyricsSource.autoProviders), for: track)
                 guard isCurrent() else { return }
             }
             lyricsLoadFailed = lyrics == nil

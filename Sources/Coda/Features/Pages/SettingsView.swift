@@ -9,6 +9,8 @@ enum SettingsPage: Hashable {
     case shortcuts
     #endif
     case autoMix
+    case audioSourcePreferences
+    case lyricsSourcePreferences
     case customSources
     case plugins
     case storage
@@ -52,6 +54,8 @@ struct SettingsView: View {
             }
 
             Section {
+                SettingsPageLink(page: .audioSourcePreferences, title: "音源优先级与开关", systemImage: "waveform")
+                SettingsPageLink(page: .lyricsSourcePreferences, title: "歌词优选顺序", systemImage: "quote.bubble")
                 SettingsPageLink(page: .customSources, title: "自定义源管理", systemImage: "waveform.badge.plus")
                 PluginsSettingsLink()
             }
@@ -85,6 +89,8 @@ struct SettingsPageView: View {
         case .shortcuts: ShortcutSettingsView()
         #endif
         case .autoMix: AutoMixSettingsPage()
+        case .audioSourcePreferences: AudioSourcePreferencesPage()
+        case .lyricsSourcePreferences: LyricsSourcePreferencesPage()
         case .customSources: CustomSourcesSettingsPage()
         case .plugins: PluginsView()
         case .storage: StorageSettingsPage()
@@ -153,7 +159,7 @@ private struct SyncSettingsLink: View {
 // MARK: - Pages
 
 /// The grouped form shared by the settings root and its pages.
-private struct SettingsPageForm<Content: View>: View {
+struct SettingsPageForm<Content: View>: View {
     @ViewBuilder var content: Content
 
     var body: some View {
@@ -180,7 +186,7 @@ struct SettingsPageHeader: View {
     }
 }
 
-private extension View {
+extension View {
     func settingsPageTitle(_ title: LocalizedStringKey) -> some View {
         navigationTitle(title)
             #if os(iOS)
@@ -220,11 +226,17 @@ private struct GeneralSettingsPage: View {
             }
             if UIDevice.current.userInterfaceIdiom == .phone {
                 Section {
-                    toggle("动态封面", detail: "用歌名、歌手与专辑名在 Apple Music 网页匹配动态封面，在播放页大封面中全屏显示", isOn: $settings.motionCoverEnabled)
+                    toggle("官方动态封面", detail: "按 Apple Music、网易云、QQ 顺序匹配官方动态封面，在播放页大封面中显示；iOS 26 锁屏也会动", isOn: $settings.motionCoverEnabled)
+                    toggle("锁屏大海报", detail: "iOS 26 锁屏自动全屏动态封面；关时锁屏只显示小封面", isOn: $settings.lockPosterEnabled)
+                    if settings.motionCoverEnabled {
+                        Text("最近查找：\(MotionCoverStore.shared.lastDiagnostic) \(OfficialDynamicCoverStore.shared.lastDiagnostic)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 } header: {
-                    Text("实验性功能")
+                    Text("动态封面")
                 } footer: {
-                    Text("每张专辑的视频约 10 MB，仅下载一次，低数据模式下不下载。匹配不到时显示静态封面。")
+                    Text("每首歌的视频只下载一次并缓存，匹配不到时显示静态封面，不影响音质。")
                 }
             }
         }

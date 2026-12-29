@@ -64,14 +64,35 @@ struct LyricsSource: RawRepresentable, Hashable, Codable, Identifiable, Sendable
         return list
     }
 
+    /// Active providers ordered by user preference, excluding sources turned
+    /// off for automatic selection (0.1.706 歌词优选顺序).
+    @MainActor
+    static var autoProviders: [Self] {
+        let settings = SettingsManager.shared
+        return settings.resolvedLyricsSources(active: activeProviders)
+            .filter { settings.isLyricsSourceEnabled($0) }
+    }
+
     /// Menu items for the lyrics source picker: automatic, active providers, and any extra source currently selected.
     @MainActor
     static func menuSources(including extra: [Self] = []) -> [Self] {
-        var list = [.automatic] + activeProviders
-        for source in extra where source != .automatic && !list.contains(source) {
-            list.append(source)
+        let grouped = orderedMenuSources(including: extra)
+        return [.automatic] + grouped.enabled + grouped.disabled
+    }
+
+    /// Active providers ordered by user preference, partitioned into sources
+    /// enabled for automatic selection and sources disabled for it (still
+    /// available for manual picking).
+    @MainActor
+    static func orderedMenuSources(including extra: [Self] = []) -> (enabled: [Self], disabled: [Self]) {
+        let settings = SettingsManager.shared
+        var ordered = settings.resolvedLyricsSources(active: activeProviders)
+        for source in extra where source != .automatic && !ordered.contains(source) {
+            ordered.append(source)
         }
-        return list
+        let enabled = ordered.filter { settings.isLyricsSourceEnabled($0) }
+        let disabled = ordered.filter { !settings.isLyricsSourceEnabled($0) }
+        return (enabled, disabled)
     }
 
     init(from decoder: Decoder) throws {
@@ -140,9 +161,10 @@ enum AlternativeLyricsAPI {
                 for (checked, hasLyrics) in cached.checks { await onChecked?(checked, hasLyrics) }
                 return cached.selection
             }
-            let activeProviders = await MainActor.run { LyricsSource.activeProviders }
+            let autoProviders = await MainActor.run { LyricsSource.autoProviders }
+            guard !autoProviders.isEmpty else { throw Failure.noMatch }
             let checks = LyricsSourceChecks()
-            let selection = try await automatic(track: track, providers: activeProviders,
+            let selection = try await automatic(track: track, providers: autoProviders,
                                                 onUpdate: onUpdate, onChecked: { checked, hasLyrics in
                 await checks.record(checked, hasLyrics)
                 await onChecked?(checked, hasLyrics)
@@ -199,8 +221,8 @@ enum AlternativeLyricsAPI {
                 guard let candidates else { continue }
                 all.append(contentsOf: candidates)
                 guard !Task.isCancelled else { continue }
-                await onChecked?(source, LyricsMatching.best(candidates, for: track) != nil)
-                if let best = LyricsMatching.best(all, for: track), best.source != previousSource {
+                await onChecked?(source, LyricsMatching.best(candidates, for: track, preferredOrder: providers) != nil)
+                if let best = LyricsMatching.best(all, for: track, preferredOrder: providers), best.source != previousSource {
                     previousSource = best.source
                     await onUpdate?(best)
                 }
@@ -208,7 +230,7 @@ enum AlternativeLyricsAPI {
             return all
         }
         try Task.checkCancellation()
-        guard let selection = LyricsMatching.best(results, for: track) else { throw Failure.noMatch }
+        guard let selection = LyricsMatching.best(results, for: track, preferredOrder: providers) else { throw Failure.noMatch }
         return selection
     }
 

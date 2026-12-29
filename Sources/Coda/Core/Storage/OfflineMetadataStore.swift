@@ -188,7 +188,7 @@ actor OfflineMetadataStore {
             return
         }
         guard !Task.isCancelled else { return }
-        let activeProviders = await MainActor.run { LyricsSource.activeProviders }
+        let activeProviders = await MainActor.run { LyricsSource.autoProviders }
         try? saveLyrics(OfflineLyrics(requested: requested, selection: selection, checks: await checks.values,
                                       activeProviders: activeProviders),
                         trackID: track.id, scope: scope)

@@ -88,6 +88,20 @@ struct PlaybackSourcePicker: View {
                 }
                 PlaybackQualitySection()
                 Section {
+                    NavigationLink {
+                        AudioSourcePreferencesPage()
+                    } label: {
+                        Label("音源优先级与开关", systemImage: "waveform")
+                    }
+                    NavigationLink {
+                        LyricsSourcePreferencesPage()
+                    } label: {
+                        Label("歌词优选顺序", systemImage: "quote.bubble")
+                    }
+                } footer: {
+                    Text("调整自动优选时各平台与自定义音源的顺序和开关，以及歌词来源的顺序；音质仍按期望音质优选，不降音质。")
+                }
+                Section {
                     Button { if let best { apply(best) } } label: {
                         SourceOptionLabel(title: String(localized: "切换到最佳音源"), detail: bestDescription,
                                           isLoading: isComparing && best == nil, isAvailable: best != nil && !isPlaying(best))

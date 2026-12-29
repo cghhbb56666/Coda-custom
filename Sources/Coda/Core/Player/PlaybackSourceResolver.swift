@@ -330,98 +330,160 @@ enum PlaybackSourceResolver {
         let wanted = goal.wanted
         let query = AudioSourceQuery(track: track)
         let box = TrackBox(track)
+        let settings = SettingsManager.shared
+        let preferOwn = settings.preferTrackOwnPlatform
+        let disabledPlatforms = settings.disabledAudioPlatforms
+        let sourceOrder = settings.audioSourceOrder
         let others = await AudioSourceResolver.platformCandidates(query, excluding: excluded, purpose: purpose)
         let enabled = await AudioSourceResolver.enabledPlatforms()
-        let asksOwn = known != nil || (AudioSourceID(platform: track.provider).map(excluded.contains) != true
-            && enabled.contains(track.provider))
-        let officialEntries: [@Sendable () async -> QualityRace.Answer<Candidate>] = asksOwn ? [{
-            let official: Official
-            if let known { official = known } else { official = await Self.official(box.track) }
-            return await MainActor.run {
-                let url = official.data?.url.flatMap { box.track.playbackURL($0) }
-                guard url != nil, official.data?.freeTrialInfo == nil else {
-                    return .failed(reason(official, url: url, track: box.track) ?? "", .official(official))
+        let ownAllowed = !disabledPlatforms.contains(track.provider.rawValue)
+            && AudioSourceID(platform: track.provider).map(excluded.contains) != true
+            && enabled.contains(track.provider)
+        let asksOwn = known != nil || ownAllowed
+
+        // Every source races at once, in the user's unified priority order
+        // (0.1.706 音源优选顺序): the track's own platform first while
+        // `preferTrackOwnPlatform` is on, then the saved order; sources the
+        // user never ordered keep their default place (platforms, parser
+        // lines, custom scripts). A ready lower-priority answer waits a
+        // short grace for higher-priority ones, and the quality goal still
+        // decides the tier — ordering never lowers quality.
+        struct RaceItem: Sendable {
+            let rank: Int
+            let id: AudioSourceID?
+            let name: String
+            let isOfficialPlatform: Bool
+            let run: @Sendable () async -> QualityRace.Answer<Candidate>
+        }
+        func explicitRank(_ key: String) -> Int? {
+            sourceOrder.firstIndex(of: key)
+        }
+
+        var items: [RaceItem] = []
+        if asksOwn {
+            let rank = preferOwn ? -1 : (explicitRank(AudioSourcePreferenceKey.platform(track.provider)) ?? 0)
+            items.append(RaceItem(rank: rank, id: nil, name: "official", isOfficialPlatform: true, run: {
+                let official: Official
+                if let known { official = known } else { official = await Self.official(box.track) }
+                return await MainActor.run {
+                    let url = official.data?.url.flatMap { box.track.playbackURL($0) }
+                    guard url != nil, official.data?.freeTrialInfo == nil else {
+                        return .failed(reason(official, url: url, track: box.track) ?? "", .official(official))
+                    }
+                    let data = official.data
+                    let served = (data?.resolvedAudioQuality?.rawValue ?? data?.level).flatMap(AudioQuality.init(rawValue:))
+                    return .found(.official(official), served)
                 }
-                let data = official.data
-                let served = (data?.resolvedAudioQuality?.rawValue ?? data?.level).flatMap(AudioQuality.init(rawValue:))
-                return .found(.official(official), served)
-            }
-        }] : []
-        let otherEntries: [@Sendable () async -> QualityRace.Answer<Candidate>] = others.map { source in
-            {
+            }))
+        }
+        for (offset, source) in others.enumerated() {
+            let key = source.id.platform.map(AudioSourcePreferenceKey.platform) ?? source.id.rawValue
+            let rank = explicitRank(key) ?? (100 + offset)
+            items.append(RaceItem(rank: rank, id: source.id, name: source.id.rawValue,
+                                  isOfficialPlatform: true, run: {
                 switch await AudioSourceResolver.attempt(source, query: query, quality: wanted,
                                                          timeout: AudioSourceResolver.timeout(for: source.id)) {
                 case .found(let stream): return .found(.other(source.id, stream), stream.quality)
                 case .failed(let reason): return .failed(reason, nil)
                 }
-            }
+            }))
         }
-        let deadline = QualityRace.Deadline(after: goal.spatial ? QualityRace.spatialWindow : QualityRace.window)
-        // The custom sources race their scripts and platforms a tier at a
-        // time (`CustomAudioSource`) and answer as one entry here.
-        let custom = CustomAudioSource()
-        let usesCustom = excluded.contains(.custom) ? false : await custom.isAvailable()
-        let customEntries: [@Sendable () async -> QualityRace.Answer<Candidate>] = usesCustom ? [{
-            do {
-                let stream = try await AudioSourceResolver.withTimeout(AudioSourceResolver.importedTimeout) {
-                    try await custom.resolve(query, goal: goal, store: .shared, within: deadline)
-                }
-                guard let stream else { return .failed(AudioSourceMiss.noMatch.localizedDescription, nil) }
-                return .found(.other(.custom, stream), stream.quality)
-            } catch {
-                return .failed(PlaybackFailure.describe(error), nil)
-            }
-        }] : []
         // The parser lines (from Beans) race alongside, asked for the
         // track's own platform ID and judged by the tier they serve.
         let usesParser = !excluded.contains(.parser) && ParserLines.applies(to: query)
-        let parserEntries: [@Sendable () async -> QualityRace.Answer<Candidate>] = usesParser ? [{
-            if let stream = await ParserLines.stream(for: query) {
-                return .found(.other(.parser, stream), stream.quality)
-            }
-            return .failed(String(localized: "解析线没有返回地址"), nil)
-        }] : []
-        let platformCount = officialEntries.count + others.count
-        guard platformCount + parserEntries.count + customEntries.count > 0 else {
+        if usesParser {
+            items.append(RaceItem(rank: 500, id: .parser, name: AudioSourceID.parser.rawValue,
+                                  isOfficialPlatform: false, run: {
+                if let stream = await ParserLines.stream(for: query) {
+                    return .found(.other(.parser, stream), stream.quality)
+                }
+                return .failed(String(localized: "解析线没有返回地址"), nil)
+            }))
+        }
+        // Each enabled custom script races as its own entry, so the user's
+        // order among scripts (and against platforms) takes effect.
+        let deadline = QualityRace.Deadline(after: goal.spatial ? QualityRace.spatialWindow : QualityRace.window)
+        let custom = CustomAudioSource()
+        let enabledScripts = excluded.contains(.custom) ? [] : CustomSourceStore.shared.enabledSources
+        for (offset, script) in enabledScripts.enumerated() {
+            let scriptID = script.id
+            let rank = explicitRank(AudioSourcePreferenceKey.custom(scriptID)) ?? (600 + offset)
+            items.append(RaceItem(rank: rank, id: .custom, name: "custom:\(script.name)",
+                                  isOfficialPlatform: false, run: {
+                do {
+                    let stream = try await AudioSourceResolver.withTimeout(AudioSourceResolver.importedTimeout) {
+                        try await custom.resolve(query, goal: goal, store: .shared, scriptID: scriptID, within: deadline)
+                    }
+                    guard let stream else { return .failed(AudioSourceMiss.noMatch.localizedDescription, nil) }
+                    return .found(.other(.custom, stream), stream.quality)
+                } catch {
+                    return .failed(PlaybackFailure.describe(error), nil)
+                }
+            }))
+        }
+        guard !items.isEmpty else {
             return Resolution(failure: noSourceFailure)
         }
+        let ordered = items.enumerated().sorted {
+            $0.element.rank != $1.element.rank ? $0.element.rank < $1.element.rank : $0.offset < $1.offset
+        }.map(\.element)
         let raceStart = Date()
-        let ids: [AudioSourceID?] = (asksOwn ? [nil] : []) + others.map(\.id)
-            + (usesParser ? [.parser] : []) + (usesCustom ? [.custom] : [])
-        let names = ids.map { $0?.rawValue ?? "official" }
-        let entries = officialEntries + otherEntries + parserEntries + customEntries
-        let timed: [@Sendable () async -> QualityRace.Answer<Candidate>] = zip(names, entries).map { name, entry in
+        let names = ordered.map(\.name)
+        let timed: [@Sendable () async -> QualityRace.Answer<Candidate>] = ordered.map { item in
             {
-                let answer = await entry()
+                let answer = await item.run()
                 let elapsed = String(format: "%.1f", Date().timeIntervalSince(raceStart))
                 switch answer {
-                case .found(_, let quality): PlaybackDiagnostics.note("  \(name) found \(quality?.rawValue ?? "?") at \(elapsed)s")
-                case .failed(let reason, _): PlaybackDiagnostics.note("  \(name) failed at \(elapsed)s: \(reason)")
+                case .found(_, let quality): PlaybackDiagnostics.note("  \(item.name) found \(quality?.rawValue ?? "?") at \(elapsed)s")
+                case .failed(let reason, _): PlaybackDiagnostics.note("  \(item.name) failed at \(elapsed)s: \(reason)")
                 }
                 return answer
             }
         }
+        let officialIndices = Set(ordered.indices.filter { ordered[$0].isOfficialPlatform })
+        let hasExternal = ordered.contains { !$0.isOfficialPlatform }
         let (winner, answers) = await QualityRace.run(
             timed, goal: goal, deadline: deadline,
-            catchUp: platformCount > 0 ? (platformCount, catchUp) : nil, isSlow: { $0.isSlow })
+            catchUp: (!officialIndices.isEmpty && hasExternal) ? (officialIndices.count, catchUp) : nil,
+            catchUpIndices: (!officialIndices.isEmpty && hasExternal) ? officialIndices : nil,
+            priorityGrace: ordered.count > 1 ? QualityRace.defaultPriorityGrace : 0,
+            isSlow: { $0.isSlow })
         PlaybackDiagnostics.note("  race winner=\(winner.map { names[$0] } ?? "none") unanswered=\(answers.indices.filter { answers[$0] == nil }.map { names[$0] })")
 
         // The race may end before the platform answers; then it was not asked.
         var answered = known
-        if asksOwn, case .found(.official(let value), _)? = answers[0] { answered = value }
-        if asksOwn, case .failed(_, .official(let value)?)? = answers[0] { answered = value }
+        if let ownIndex = ordered.firstIndex(where: { $0.id == nil && $0.isOfficialPlatform }) {
+            if case .found(.official(let value), _)? = answers[ownIndex] { answered = value }
+            if case .failed(_, .official(let value)?)? = answers[ownIndex] { answered = value }
+        }
         let official = answered ?? Official()
         let url = official.data?.url.flatMap { track.playbackURL($0) }
         var failure = PlaybackFailure(platform: platformName(track),
                                       official: answered.flatMap { reason($0, url: url, track: track) })
         // Only sources that failed, and the one that plays, count as tried: a
         // source that answered but lost the race is still there if the
-        // winner's stream will not play.
+        // winner's stream will not play. Custom scripts count as one source:
+        // only when every script failed is `.custom` tried.
         var attempted = Set<AudioSourceID>()
-        for (index, id) in ids.enumerated() {
-            guard let id, case .failed(let reason, _)? = answers[index] else { continue }
-            attempted.insert(id)
-            failure.sources.append(.init(source: id, reason: reason))
+        var customFailureReasons: [String] = []
+        var customTotal = 0
+        var customFailed = 0
+        for (index, item) in ordered.enumerated() {
+            if item.id == .custom { customTotal += 1 }
+            guard let id = item.id, case .failed(let reason, _)? = answers[index] else { continue }
+            if id == .custom {
+                customFailed += 1
+                customFailureReasons.append(reason)
+            } else {
+                attempted.insert(id)
+                failure.sources.append(.init(source: id, reason: reason))
+            }
+        }
+        if customTotal > 0, customFailed == customTotal {
+            attempted.insert(.custom)
+            if !customFailureReasons.isEmpty {
+                failure.sources.append(.init(source: .custom, reason: customFailureReasons.prefix(3).joined(separator: "；")))
+            }
         }
         switch winner.flatMap({ answers[$0] }) {
         case .found(.official, _)?:

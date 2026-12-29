@@ -215,6 +215,11 @@ final class SettingsManager: ObservableObject {
         static let preferSpatialAudio = "settings.preferSpatialAudio"
         static let autoPreferSource = "settings.autoPreferSource"  // replaced by `sourceMode`
         static let sourceMode = "settings.playbackSourceMode"
+        static let preferTrackOwnPlatform = "settings.preferTrackOwnPlatform"
+        static let audioSourceOrder = "settings.audioSourceOrder"
+        static let disabledAudioPlatforms = "settings.disabledAudioPlatforms"
+        static let lyricsSourceOrder = "settings.lyricsSourceOrder"
+        static let disabledLyricsSources = "settings.disabledLyricsSources"
         static let wifiQuality = "settings.wifiPlaybackQuality"
         static let cellularQuality = "settings.cellularPlaybackQuality"
         static let downloadQuality = "settings.downloadQuality"
@@ -237,6 +242,7 @@ final class SettingsManager: ObservableObject {
         ]
         #if os(iOS)
         static let motionCover = "settings.motionCover"
+        static let lockPoster = "settings.lockPosterEnabled"
         static let keepNowPlayingAwake = "settings.keepNowPlayingAwake"
         static let mixWithOtherApps = "settings.mixWithOtherApps"
         static let shakeToRotate = "settings.shakeToRotate"
@@ -300,6 +306,48 @@ final class SettingsManager: ObservableObject {
 
     @Published var playbackSourceMode: PlaybackSourceMode {
         didSet { RunLog.setting("音源模式", oldValue, playbackSourceMode); UserDefaults.standard.set(playbackSourceMode.rawValue, forKey: Keys.sourceMode) }
+    }
+
+    /// When enabled, the track's own platform ranks first in the source race
+    /// and plays as soon as it meets the expected quality; when disabled,
+    /// every enabled platform and custom source races strictly in
+    /// `audioSourceOrder` (0.1.706 音源优选顺序).
+    @Published var preferTrackOwnPlatform: Bool {
+        didSet {
+            RunLog.setting("优先歌曲原属平台", oldValue, preferTrackOwnPlatform)
+            UserDefaults.standard.set(preferTrackOwnPlatform, forKey: Keys.preferTrackOwnPlatform)
+        }
+    }
+
+    /// Unified priority order of official platforms (`platform:<rawValue>`) and
+    /// imported custom sources (`custom:<scriptID>`).
+    @Published var audioSourceOrder: [String] {
+        didSet { UserDefaults.standard.set(audioSourceOrder, forKey: Keys.audioSourceOrder) }
+    }
+
+    /// Official platform raw values excluded from automatic audio resolution.
+    /// Does not affect library/browse visibility.
+    @Published var disabledAudioPlatforms: Set<String> {
+        didSet {
+            UserDefaults.standard.set(Array(disabledAudioPlatforms).sorted(), forKey: Keys.disabledAudioPlatforms)
+        }
+    }
+
+    /// Priority order of lyrics sources (`LyricsSource.rawValue`).
+    @Published var lyricsSourceOrder: [String] {
+        didSet {
+            UserDefaults.standard.set(lyricsSourceOrder, forKey: Keys.lyricsSourceOrder)
+            Task { await LyricsSelectionCache.shared.clear() }
+        }
+    }
+
+    /// Lyrics sources excluded from automatic selection; they remain
+    /// available for manual selection in the player menu.
+    @Published var disabledLyricsSources: Set<String> {
+        didSet {
+            UserDefaults.standard.set(Array(disabledLyricsSources).sorted(), forKey: Keys.disabledLyricsSources)
+            Task { await LyricsSelectionCache.shared.clear() }
+        }
     }
 
     private var isApplyingLevel = false
@@ -484,6 +532,12 @@ final class SettingsManager: ObservableObject {
         didSet { RunLog.setting("动态封面", oldValue, motionCoverEnabled); UserDefaults.standard.set(motionCoverEnabled, forKey: Keys.motionCover) }
     }
 
+    /// Lock-screen tall poster (iOS 26 animated artwork, 3:4 full
+    /// screen). Off mounts the 1:1 artwork instead (Meowlody).
+    @Published var lockPosterEnabled: Bool {
+        didSet { RunLog.setting("锁屏大海报", oldValue, lockPosterEnabled); UserDefaults.standard.set(lockPosterEnabled, forKey: Keys.lockPoster) }
+    }
+
     /// Shake the device to flip between portrait and landscape, even with
     /// the system orientation lock on.
     @Published var shakeToRotate: Bool {
@@ -538,6 +592,11 @@ final class SettingsManager: ObservableObject {
         }
         preferSpatialAudio = defaults.bool(forKey: Keys.preferSpatialAudio)
         playbackSourceMode = defaults.string(forKey: Keys.sourceMode).flatMap(PlaybackSourceMode.init) ?? .auto
+        preferTrackOwnPlatform = defaults.object(forKey: Keys.preferTrackOwnPlatform) as? Bool ?? true
+        audioSourceOrder = defaults.stringArray(forKey: Keys.audioSourceOrder) ?? []
+        disabledAudioPlatforms = Set(defaults.stringArray(forKey: Keys.disabledAudioPlatforms) ?? [])
+        lyricsSourceOrder = defaults.stringArray(forKey: Keys.lyricsSourceOrder) ?? []
+        disabledLyricsSources = Set(defaults.stringArray(forKey: Keys.disabledLyricsSources) ?? [])
         defaults.removeObject(forKey: Keys.autoPreferSource)
         downloadQuality = defaults.string(forKey: Keys.downloadQuality).flatMap(DownloadQuality.init) ?? .followPlayback
         enableAudioCache = defaults.object(forKey: Keys.enableAudioCache) as? Bool ?? true
@@ -572,6 +631,7 @@ final class SettingsManager: ObservableObject {
         keepNowPlayingAwake = defaults.bool(forKey: Keys.keepNowPlayingAwake)
         mixWithOtherApps = defaults.bool(forKey: Keys.mixWithOtherApps)
         motionCoverEnabled = defaults.bool(forKey: Keys.motionCover)
+        lockPosterEnabled = defaults.bool(forKey: Keys.lockPoster)
         shakeToRotate = defaults.bool(forKey: Keys.shakeToRotate)
         #endif
         desktopLyricsCentered = defaults.object(forKey: Keys.desktopLyricsCentered) as? Bool ?? false
@@ -584,5 +644,100 @@ final class SettingsManager: ObservableObject {
             max(storedAmbientBackgroundIntensity, Self.mainWindowAmbientBackgroundIntensityRange.lowerBound),
             Self.mainWindowAmbientBackgroundIntensityRange.upperBound
         )
+    }
+
+    // MARK: - Audio & Lyrics Source Preferences (0.1.706)
+
+    func isAudioPlatformEnabled(_ provider: MusicProvider) -> Bool {
+        !disabledAudioPlatforms.contains(provider.rawValue)
+    }
+
+    func setAudioPlatformEnabled(_ provider: MusicProvider, enabled: Bool) {
+        if enabled {
+            disabledAudioPlatforms.remove(provider.rawValue)
+        } else {
+            disabledAudioPlatforms.insert(provider.rawValue)
+        }
+    }
+
+    /// Merges the saved order with currently available platforms and custom sources.
+    func resolvedAudioSourceKeys(platforms: [MusicProvider], customSources: [CustomSource]) -> [String] {
+        let defaultKeys = platforms.map(AudioSourcePreferenceKey.platform)
+            + customSources.map { AudioSourcePreferenceKey.custom($0.id) }
+        let valid = Set(defaultKeys)
+        var ordered: [String] = []
+        var seen = Set<String>()
+        for key in audioSourceOrder where valid.contains(key) && seen.insert(key).inserted {
+            ordered.append(key)
+        }
+        for key in defaultKeys where seen.insert(key).inserted {
+            ordered.append(key)
+        }
+        return ordered
+    }
+
+    func resetAudioSourcePreferences() {
+        preferTrackOwnPlatform = true
+        audioSourceOrder = []
+        disabledAudioPlatforms = []
+    }
+
+    func isLyricsSourceEnabled(_ source: LyricsSource) -> Bool {
+        !disabledLyricsSources.contains(source.rawValue)
+    }
+
+    func setLyricsSourceEnabled(_ source: LyricsSource, enabled: Bool) {
+        if enabled {
+            disabledLyricsSources.remove(source.rawValue)
+        } else {
+            disabledLyricsSources.insert(source.rawValue)
+        }
+    }
+
+    /// Orders `active` lyrics sources according to `lyricsSourceOrder`, appending
+    /// newly discovered sources in their default order.
+    func resolvedLyricsSources(active: [LyricsSource]) -> [LyricsSource] {
+        let byRaw = Dictionary(uniqueKeysWithValues: active.map { ($0.rawValue, $0) })
+        var ordered: [LyricsSource] = []
+        var seen = Set<LyricsSource>()
+        for raw in lyricsSourceOrder {
+            if let source = byRaw[raw], seen.insert(source).inserted {
+                ordered.append(source)
+            }
+        }
+        for source in active where seen.insert(source).inserted {
+            ordered.append(source)
+        }
+        return ordered
+    }
+
+    func resetLyricsSourcePreferences() {
+        lyricsSourceOrder = []
+        disabledLyricsSources = []
+    }
+}
+
+/// Stable keys for unified ordering of official music platforms and imported custom sources.
+enum AudioSourcePreferenceKey {
+    static func platform(_ provider: MusicProvider) -> String {
+        "platform:\(provider.rawValue)"
+    }
+
+    static func custom(_ scriptID: String) -> String {
+        "custom:\(scriptID)"
+    }
+
+    static func provider(from key: String) -> MusicProvider? {
+        guard key.hasPrefix("platform:") else { return nil }
+        return MusicProvider(rawValue: String(key.dropFirst("platform:".count)))
+    }
+
+    static func customID(from key: String) -> String? {
+        guard key.hasPrefix("custom:") else { return nil }
+        return String(key.dropFirst("custom:".count))
+    }
+
+    static func rank(for key: String, order: [String]) -> Int {
+        order.firstIndex(of: key) ?? Int.max
     }
 }
