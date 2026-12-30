@@ -151,31 +151,58 @@ final class MusicAccountManager: ObservableObject {
     func refreshStatus(of item: MusicAccount) async {
         guard refreshingMembershipIDs.insert(item.id).inserted else { return }
         defer { refreshingMembershipIDs.remove(item.id) }
+        if Self.isDiagnosticNickname(item.nickname),
+           let index = accounts.firstIndex(where: { $0.id == item.id }) {
+            var next = accounts
+            next[index].nickname = item.provider.name
+            try? persist(next)
+        }
         await checkValidity(item)
         guard !Task.isCancelled else { return }
-        do {
-            let (membership, profile) = try await item.provider.platform.membership(of: item)
-            if let profile { await updateProfile(of: item, from: profile) }
-            guard !Task.isCancelled,
-                  let index = accounts.firstIndex(where: { $0.id == item.id && $0.credentials == item.credentials }) else { return }
-            guard membership != .unknown else { failedMembershipIDs.insert(item.id); return }
-            // Nothing reads the check time back; an unchanged answer is not
-            // worth a keychain write on every launch.
-            if accounts[index].membership?.membership == membership {
+        // A membership check that throws or answers unknown is retried a
+        // couple of times before the account is marked 待更新: one flaky
+        // request (汽水/网易云) used to stick until the next launch.
+        for attempt in 1...3 {
+            do {
+                let (membership, profile) = try await item.provider.platform.membership(of: item)
+                if membership == .unknown, attempt < 3 {
+                    try await Task.sleep(nanoseconds: 1_500_000_000)
+                    continue
+                }
+                if let profile { await updateProfile(of: item, from: profile) }
+                guard !Task.isCancelled,
+                      let index = accounts.firstIndex(where: { $0.id == item.id && $0.credentials == item.credentials }) else { return }
+                guard membership != .unknown else { failedMembershipIDs.insert(item.id); return }
+                // Nothing reads the check time back; an unchanged answer is not
+                // worth a keychain write on every launch.
+                if accounts[index].membership?.membership == membership {
+                    failedMembershipIDs.remove(item.id)
+                    return
+                }
+                var next = accounts
+                next[index].membership = .init(membership: membership, checkedAt: Date())
+                try persist(next)
                 failedMembershipIDs.remove(item.id)
                 return
-            }
-            var next = accounts
-            next[index].membership = .init(membership: membership, checkedAt: Date())
-            try persist(next)
-            failedMembershipIDs.remove(item.id)
-        } catch is CancellationError { return }
-        catch {
-            guard !Task.isCancelled else { return }
-            if accounts.contains(where: { $0.id == item.id && $0.credentials == item.credentials }) {
-                failedMembershipIDs.insert(item.id)
+            } catch is CancellationError { return }
+            catch {
+                if attempt < 3, !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 1_500_000_000)
+                    continue
+                }
+                guard !Task.isCancelled else { return }
+                if accounts.contains(where: { $0.id == item.id && $0.credentials == item.credentials }) {
+                    failedMembershipIDs.insert(item.id)
+                }
+                return
             }
         }
+    }
+
+    /// A plugin diagnostic string is not a nickname （咪咕's
+    /// "咪咕诊断 E:rejected-4005" was saved and shown as one).
+    static func isDiagnosticNickname(_ nickname: String) -> Bool {
+        nickname.contains("诊断") && (nickname.contains("rejected-") || nickname.contains("E:"))
     }
 
     /// An empty nickname or a missing avatar leaves the saved one.
@@ -183,7 +210,9 @@ final class MusicAccountManager: ObservableObject {
         guard let index = accounts.firstIndex(where: { $0.id == item.id && $0.credentials == item.credentials }) else { return }
         var next = accounts
         var changed = false
-        if !profile.nickname.isEmpty, profile.nickname != next[index].nickname { next[index].nickname = profile.nickname; changed = true }
+        if Self.isDiagnosticNickname(next[index].nickname) { next[index].nickname = item.provider.name; changed = true }
+        if !profile.nickname.isEmpty, !Self.isDiagnosticNickname(profile.nickname),
+           profile.nickname != next[index].nickname { next[index].nickname = profile.nickname; changed = true }
         if let avatar = profile.avatarURL, avatar != next[index].avatarURL { next[index].avatarURL = avatar; changed = true }
         if changed { try? persist(next) }
     }

@@ -367,9 +367,17 @@ extension ScriptPlatform {
             && Self.credentials(of: account).platformUserID == account.userID
     }
 
+    /// Credentials to check an account with: the live session's when it is
+    /// this account (it may have been renewed since the saved snapshot,
+    /// which platforms then answer as signed-out / non-member), else saved.
+    private func checkCredentials(of account: MusicAccount) -> [String: String] {
+        if hasSession, activeUserID == account.userID { return credentials }
+        return Self.credentials(of: account)
+    }
+
     func validity(of account: MusicAccount) async throws -> MusicAccountValidity {
         guard has("auth@1", "validate") else { return .unknown }
-        let value = try await call("auth@1", "validate", .from(Self.credentials(of: account)))
+        let value = try await call("auth@1", "validate", .from(checkCredentials(of: account)))
         return switch value.string ?? value["status"]?.string {
         case "valid": .valid
         case "invalid": .invalid
@@ -379,10 +387,20 @@ extension ScriptPlatform {
 
     func membership(of account: MusicAccount) async throws -> (MusicMembership, PlatformProfile?) {
         guard has("auth@1", "getMembership") else { return (.unknown, nil) }
-        let value = try await call("auth@1", "getMembership", .from(Self.credentials(of: account)))
-        let name = value.string ?? value["name"]?.string ?? ""
-        let membership = MusicMembership(rawValue: name) ?? (value["isMember"]?.bool == false ? .none : .unknown)
-        return (membership, value["profile"].flatMap(Self.profile))
+        let value = try await call("auth@1", "getMembership", .from(checkCredentials(of: account)))
+        let name = (value.string ?? value["name"]?.string ?? "").trimmingCharacters(in: .whitespaces)
+        let profile = value["profile"].flatMap(Self.profile)
+        if let known = MusicMembership(rawValue: name), known != .unknown { return (known, profile) }
+        // Plugins name tiers the host enum does not know (咪咕会员, Apple Music
+        // 订阅, …); their explicit member flag / vipType still counts, instead
+        // of falling back to unknown （待更新） or non-member.
+        let namedMember = !name.isEmpty && !name.contains("非会员") && !name.contains("未知")
+            && ["会员", "VIP", "vip", "绿钻", "黑胶", "超级", "豪华", "订阅"].contains { name.contains($0) }
+        if value["isMember"]?.bool == true || namedMember || (profile?.vipType ?? 0) > 0 {
+            return (.kugouVIP, profile) // raw value "VIP会员", the generic label
+        }
+        if value["isMember"]?.bool == false || name.contains("非会员") { return (.none, profile) }
+        return (.unknown, profile)
     }
 
     nonisolated static func profile(_ value: JSONValue) -> PlatformProfile? {
