@@ -614,6 +614,7 @@ struct MusicLibraryHeader: View {
         PlaylistPrimaryActions(
             isSaved: false, canSave: false, canPlay: !tracks.isEmpty,
             isSaving: false, onToggleSaved: {}, onPlayAll: play,
+            onShufflePlay: { PlayerService.shared.playShuffled(tracks: tracks, source: .none) },
             showsSaveButton: false, horizontalPadding: horizontalPadding,
             leadingMenu: historyProviders.isEmpty ? openDownloadTasks.map { open in
                 AnyView(DownloadTasksButton(count: downloadTaskCount, action: open))

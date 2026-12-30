@@ -443,6 +443,8 @@ struct PlaylistPrimaryActions<More: View>: View {
     let isSaving: Bool
     let onToggleSaved: () -> Void
     let onPlayAll: () -> Void
+    /// 随机播放 the whole collection; nil hides the shuffle button.
+    var onShufflePlay: (() -> Void)? = nil
     var leadingIcon: String? = nil
     var primaryTitle: LocalizedStringKey = "播放"
     var primaryIcon: String? = "play.fill"
@@ -458,50 +460,29 @@ struct PlaylistPrimaryActions<More: View>: View {
 
     var body: some View {
         HStack(alignment: .bottom, spacing: Theme.Spacing.control) {
-            if showsSaveButton {
-                Button(action: onToggleSaved) {
-                    Group {
-                        if let leadingIcon {
-                            Image(systemName: leadingIcon)
-                        } else {
-                            CollectionStarIcon(isSelected: isSaved)
-                        }
-                    }
-                        .font(.title2.weight(.semibold))
-                        .frame(width: PlaylistActionMetrics.height, height: PlaylistActionMetrics.height)
-                        .compatGlass(interactive: true, in: Circle())
-                        // The legacy glass background does not participate in hit testing.
-                        // Make the entire visible control tappable, including empty icon space.
-                        .contentShape(Circle())
-                }
-                .disabled(!canSave || isSaving)
-                .accessibilityLabel(saveAccessibilityLabel
-                    ?? (isSaved ? String(localized: "取消收藏歌单") : String(localized: "收藏歌单")))
-                .accessibilityIdentifier(saveAccessibilityIdentifier)
+            // With 随机播放 the row reads shuffle · 播放 · 收藏 · 更多，
+            // the order of the reference screenshot; without it, the
+            //收藏 stays left of 播放 as before.
+            if let onShufflePlay {
+                leadingMenu
+                    #if os(macOS)
+                    .menuStyle(.button)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    #endif
+                shuffleButton(onShufflePlay)
+                playButton
+                if showsSaveButton { saveButton }
+            } else {
+                if showsSaveButton { saveButton }
+                leadingMenu
+                    #if os(macOS)
+                    .menuStyle(.button)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    #endif
+                playButton
             }
-
-            leadingMenu
-                #if os(macOS)
-                .menuStyle(.button)
-                .menuIndicator(.hidden)
-                .fixedSize()
-                #endif
-
-            Button(action: onPlayAll) {
-                Group {
-                    if let primaryIcon {
-                        Label(primaryTitle, systemImage: primaryIcon)
-                    } else {
-                        Text(primaryTitle)
-                    }
-                }
-                    .font(Theme.Typography.cardTitle)
-                    .frame(minWidth: 116, maxWidth: .infinity)
-                    .frame(height: PlaylistActionMetrics.height)
-                    .foregroundStyle(colorScheme == .dark ? .black : .white)
-                    .background(colorScheme == .dark ? Color.white : Color.black, in: Capsule())
-            }
-            .disabled(!canPlay)
 
             more()
                 #if os(macOS)
@@ -514,6 +495,60 @@ struct PlaylistPrimaryActions<More: View>: View {
         .foregroundStyle(.primary)
         .frame(maxWidth: 328)
         .padding(.horizontal, horizontalPadding ?? (usesWideDetailHeader ? 0 : phoneLayout.contentInset))
+    }
+
+    private func shuffleButton(_ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: "shuffle")
+                .font(.title2.weight(.semibold))
+                .frame(width: PlaylistActionMetrics.height, height: PlaylistActionMetrics.height)
+                .compatGlass(interactive: true, in: Circle())
+                // The legacy glass background does not participate in hit testing.
+                .contentShape(Circle())
+        }
+        .disabled(!canPlay)
+        .accessibilityLabel("随机播放")
+        .accessibilityIdentifier("shufflePlay")
+    }
+
+    private var saveButton: some View {
+        Button(action: onToggleSaved) {
+            Group {
+                if let leadingIcon {
+                    Image(systemName: leadingIcon)
+                } else {
+                    CollectionStarIcon(isSelected: isSaved)
+                }
+            }
+                .font(.title2.weight(.semibold))
+                .frame(width: PlaylistActionMetrics.height, height: PlaylistActionMetrics.height)
+                .compatGlass(interactive: true, in: Circle())
+                // The legacy glass background does not participate in hit testing.
+                // Make the entire visible control tappable, including empty icon space.
+                .contentShape(Circle())
+        }
+        .disabled(!canSave || isSaving)
+        .accessibilityLabel(saveAccessibilityLabel
+            ?? (isSaved ? String(localized: "取消收藏歌单") : String(localized: "收藏歌单")))
+        .accessibilityIdentifier(saveAccessibilityIdentifier)
+    }
+
+    private var playButton: some View {
+        Button(action: onPlayAll) {
+            Group {
+                if let primaryIcon {
+                    Label(primaryTitle, systemImage: primaryIcon)
+                } else {
+                    Text(primaryTitle)
+                }
+            }
+                .font(Theme.Typography.cardTitle)
+                .frame(minWidth: 116, maxWidth: .infinity)
+                .frame(height: PlaylistActionMetrics.height)
+                .foregroundStyle(colorScheme == .dark ? .black : .white)
+                .background(colorScheme == .dark ? Color.white : Color.black, in: Capsule())
+        }
+        .disabled(!canPlay)
     }
 }
 

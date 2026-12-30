@@ -41,7 +41,7 @@ struct PlatformPageMenu: View {
                     let missing = pages.isMissing(page, on: provider)
                     Button { open(provider) } label: {
                         if provider == page.provider {
-                            Label(provider.name, systemImage: "checkmark")
+                            Label("\(provider.name)（当前）", systemImage: "checkmark")
                         } else {
                             Text(missing ? missingTitle(provider) : provider.name)
                         }

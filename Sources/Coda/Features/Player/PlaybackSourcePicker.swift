@@ -719,3 +719,166 @@ private struct PlaybackSourceAccountHeader: View {
             )
     }
 }
+
+/// The compact quality pop-up the badge opens first, after the reference
+/// screenshot: the serving platform, its tiers as capsules with the
+/// approximate file size of each, a check on the tier now playing, and
+/// 切换音源 below opening the full 音源优选 page. Sizes are estimates from
+/// each tier's usual bitrate and the song's length, hence 约.
+struct QualityQuickPicker: View {
+    let track: Track
+    @EnvironmentObject private var player: PlayerService
+    @ObservedObject private var settings = SettingsManager.shared
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var options: [AudioQualityOption] = []
+    @State private var loadFailed = false
+    @State private var showAllSources = false
+
+    private var platformName: String {
+        player.currentExternalSourceID?.displayName ?? track.provider.name
+    }
+
+    private var currentQuality: AudioQuality? {
+        player.servedQuality.flatMap(AudioQuality.init(rawValue:))
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text(platformName)
+                    .font(.headline)
+                Spacer()
+                Button("完成") { dismiss() }
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 18)
+            .padding(.bottom, 10)
+
+            if options.isEmpty {
+                HStack(spacing: 8) {
+                    if !loadFailed { ProgressView().controlSize(.small) }
+                    Text(loadFailed ? "音质获取失败，可在切换音源里查看" : "正在获取音质…")
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 20)
+                .padding(.vertical, 14)
+            } else {
+                ForEach(options) { option in
+                    tierRow(option)
+                }
+            }
+
+            Divider().padding(.horizontal, 20).padding(.top, 8)
+            Button { showAllSources = true } label: {
+                HStack {
+                    Label("切换音源", systemImage: "arrow.triangle.2.circlepath")
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .padding(.horizontal, 20)
+            .padding(.vertical, 16)
+            .accessibilityIdentifier("qualityQuickSwitchSource")
+        }
+        .disabled(player.isSwitchingAudioQuality)
+        .overlay {
+            if player.isSwitchingAudioQuality {
+                ProgressView("正在切换音源…")
+                    .padding(16)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+        }
+        #if os(iOS)
+        .presentationDetents([.medium])
+        .presentationDragIndicator(.visible)
+        #else
+        .frame(minWidth: 380, idealWidth: 420)
+        #endif
+        .sheet(isPresented: $showAllSources) {
+            PlaybackSourcePicker(track: track)
+                .environmentObject(player)
+                .modifier(FollowsAppAppearance())
+        }
+        .task { await load() }
+    }
+
+    private func tierRow(_ option: AudioQualityOption) -> some View {
+        let current = currentQuality == option.quality
+        return Button { choose(option.quality) } label: {
+            HStack(spacing: 14) {
+                Text(option.quality.displayName)
+                    .font(.subheadline.weight(current ? .semibold : .regular))
+                    .frame(width: 76, height: 34)
+                    .background(current ? Color.primary : Color.clear, in: Capsule())
+                    .foregroundStyle(current ? (colorScheme == .dark ? Color.black : Color.white) : Color.primary)
+                    .overlay(Capsule().strokeBorder(Color.secondary.opacity(0.45), lineWidth: 0.75))
+                Text(estimatedSize(option.quality))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                if current {
+                    Image(systemName: "checkmark").font(.body.weight(.semibold))
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!option.isPlayable && !current)
+        .opacity(option.isPlayable || current ? 1 : 0.4)
+        .padding(.horizontal, 20)
+        .padding(.vertical, 7)
+        .accessibilityIdentifier("qualityQuickTier-\(option.quality.rawValue)")
+    }
+
+    /// 约大小 from the tier's usual bitrate; the platforms do not report
+    /// exact sizes for streams.
+    private func estimatedSize(_ quality: AudioQuality) -> String {
+        let kbps: Double
+        switch quality {
+        case .standard: kbps = 128
+        case .higher: kbps = 192
+        case .exhigh: kbps = 320
+        case .lossless: kbps = 1500
+        case .hires: kbps = 2500
+        case .jyeffect: kbps = 1200
+        case .sky: kbps = 1500
+        case .jymaster: kbps = 3000
+        }
+        let megabytes = kbps * 1000 * Double(track.durationMS) / 1000 / 8 / 1_000_000
+        return String(localized: "约 \(String(format: "%.1f", megabytes)) MB")
+    }
+
+    private func load() async {
+        do {
+            var loaded = AudioQualityOption.unified(
+                try await MusicLibrary.songAudioQualityOptions(id: track.id))
+            if let currentQuality, !loaded.contains(where: { $0.quality == currentQuality }) {
+                loaded.append(.init(quality: currentQuality, title: currentQuality.displayName))
+            }
+            let order = AudioQuality.allCases
+            options = loaded.sorted {
+                (order.firstIndex(of: $0.quality) ?? 0) < (order.firstIndex(of: $1.quality) ?? 0)
+            }
+        } catch {
+            loadFailed = true
+        }
+    }
+
+    /// Same move as the full page's official rows: the tier becomes the
+    /// preference and playback moves to it at the current position.
+    private func choose(_ quality: AudioQuality) {
+        guard player.currentTrack?.id == track.id, currentQuality != quality else { return }
+        if player.currentExternalSourceID == nil, !player.playsDownloadedCopy {
+            Task { await player.switchAudioQuality(to: quality, alwaysHighest: false) }
+        } else {
+            settings.alwaysHighestAudioQuality = false
+            settings.audioQuality = quality
+            Task { await player.switchSource(to: .official(quality)) }
+        }
+    }
+}

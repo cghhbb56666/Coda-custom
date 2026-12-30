@@ -640,6 +640,14 @@ final class PlayerService: ObservableObject {
         qishuiContinuation.reset()
     }
 
+    /// 随机播放 a whole collection: shuffle on, first song picked at random
+    /// too, so the button beside 播放 never opens with the list's first track.
+    func playShuffled(tracks: [Track], source: PlaySource, context: PlayContext? = nil) {
+        guard let first = tracks.randomElement() else { return }
+        if !shuffleEnabled { shuffleEnabled = true }
+        play(tracks: tracks, source: source, startAt: first, context: context)
+    }
+
     func playQishuiScene(_ scene: QishuiListeningScene) {
         guard pendingQishuiScene != scene else { return }
         pause()
