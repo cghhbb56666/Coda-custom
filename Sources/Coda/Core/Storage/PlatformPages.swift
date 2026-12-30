@@ -68,6 +68,21 @@ final class PlatformPages: ObservableObject {
         missing.contains(Key(provider: provider, kind: page.kind, id: page.id))
     }
 
+    /// Every platform for the 切换平台 submenu, in the user's order: ones
+    /// that cannot serve this page kind stay listed and greyed （暂无）,
+    /// rather than vanishing from the menu.
+    func menuProviders(for page: PlatformPage) -> [MusicProvider] {
+        var all = AggregateMode.shared.searchProviders
+        if !all.contains(page.provider) { all.insert(page.provider, at: 0) }
+        return all
+    }
+
+    func canServe(_ page: PlatformPage, on provider: MusicProvider) -> Bool {
+        if provider == page.provider { return true }
+        let features: [MusicServiceFeature] = page.kind == .album ? [.searchAlbums, .albumDetail] : [.searchArtists, .artistDetail]
+        return features.allSatisfy(provider.supports)
+    }
+
     /// Looks the page up ahead of time, so the menu can tell which platforms have it.
     func prepare(_ page: PlatformPage) async {
         await withTaskGroup(of: Void.self) { group in

@@ -31,6 +31,9 @@ final class MeteredDownloadCenter: ObservableObject {
     /// 音源优选 for the song that is playing; hosted here with the other
     /// presentations menus cannot hold.
     @Published var playbackSourceRequest: DownloadSourceRequest?
+    /// The full 音源优选 page, opened from the quality bubble's 切换音源 row
+    /// once the bubble has closed.
+    @Published var playbackFullSourceRequest: DownloadSourceRequest?
 
     private let defaults: UserDefaults
     private init(defaults: UserDefaults = .standard) { self.defaults = defaults }
@@ -116,10 +119,10 @@ struct MeteredDownloadAlert: ViewModifier {
                 DownloadSourcePicker(track: request.track)
                     .modifier(FollowsAppAppearance())
             }
-            .background(Color.clear.sheet(item: Binding(get: { enabled ? center.playbackSourceRequest : nil }, set: {
-                if enabled, $0 == nil { center.playbackSourceRequest = nil }
+            .background(Color.clear.sheet(item: Binding(get: { enabled ? center.playbackFullSourceRequest : nil }, set: {
+                if enabled, $0 == nil { center.playbackFullSourceRequest = nil }
             })) { request in
-                QualityQuickPicker(track: request.track)
+                PlaybackSourcePicker(track: request.track)
                     .environmentObject(PlayerService.shared)
                     .modifier(FollowsAppAppearance())
             })

@@ -34,11 +34,11 @@ struct PlatformPageMenu: View {
     @ObservedObject private var pages = PlatformPages.shared
 
     var body: some View {
-        let providers = pages.providers(for: page)
+        let providers = pages.menuProviders(for: page)
         if providers.contains(where: { $0 != page.provider }) {
             Menu {
                 ForEach(providers) { provider in
-                    let missing = pages.isMissing(page, on: provider)
+                    let missing = !pages.canServe(page, on: provider) || pages.isMissing(page, on: provider)
                     Button { open(provider) } label: {
                         if provider == page.provider {
                             Label("\(provider.name)（当前）", systemImage: "checkmark")

@@ -720,20 +720,19 @@ private struct PlaybackSourceAccountHeader: View {
     }
 }
 
-/// The compact quality pop-up the badge opens first, after the reference
-/// screenshot: the serving platform, its tiers as capsules with the
-/// approximate file size of each, a check on the tier now playing, and
-/// 切换音源 below opening the full 音源优选 page. Sizes are estimates from
-/// each tier's usual bitrate and the song's length, hence 约.
+/// The compact quality bubble the badge opens first, after the reference
+/// screenshot: a small translucent pop-up above the badge with the serving
+/// platform on top, its tiers in one column with the approximate size of
+/// each and a check on the tier now playing, and 切换音源 > at the bottom
+/// opening the full 音源优选 page. Sizes are estimates from each tier's
+/// usual bitrate and the song's length, hence 约.
 struct QualityQuickPicker: View {
     let track: Track
     @EnvironmentObject private var player: PlayerService
     @ObservedObject private var settings = SettingsManager.shared
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.colorScheme) private var colorScheme
     @State private var options: [AudioQualityOption] = []
     @State private var loadFailed = false
-    @State private var showAllSources = false
 
     private var platformName: String {
         player.currentExternalSourceID?.displayName ?? track.provider.name
@@ -745,65 +744,60 @@ struct QualityQuickPicker: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                Text(platformName)
-                    .font(.headline)
-                Spacer()
-                Button("完成") { dismiss() }
-            }
-            .padding(.horizontal, 20)
-            .padding(.top, 18)
-            .padding(.bottom, 10)
+            Text(platformName)
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(.white.opacity(0.85))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 14)
+                .padding(.top, 12)
+                .padding(.bottom, 6)
 
             if options.isEmpty {
                 HStack(spacing: 8) {
-                    if !loadFailed { ProgressView().controlSize(.small) }
+                    if !loadFailed { ProgressView().controlSize(.small).tint(.white) }
                     Text(loadFailed ? "音质获取失败，可在切换音源里查看" : "正在获取音质…")
-                        .foregroundStyle(.secondary)
+                        .font(.footnote)
+                        .foregroundStyle(.white.opacity(0.65))
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 20)
-                .padding(.vertical, 14)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
             } else {
                 ForEach(options) { option in
                     tierRow(option)
                 }
             }
 
-            Divider().padding(.horizontal, 20).padding(.top, 8)
-            Button { showAllSources = true } label: {
+            Divider().overlay(.white.opacity(0.18)).padding(.horizontal, 14).padding(.top, 6)
+            Button { openAllSources() } label: {
                 HStack {
-                    Label("切换音源", systemImage: "arrow.triangle.2.circlepath")
+                    Text("切换音源")
                     Spacer()
                     Image(systemName: "chevron.right")
                         .font(.footnote.weight(.semibold))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.white.opacity(0.55))
                 }
+                .font(.subheadline)
+                .foregroundStyle(.white.opacity(0.9))
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .padding(.horizontal, 20)
-            .padding(.vertical, 16)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
             .accessibilityIdentifier("qualityQuickSwitchSource")
         }
+        .frame(width: 252)
+        .background(.ultraThinMaterial)
+        .environment(\.colorScheme, .dark)
         .disabled(player.isSwitchingAudioQuality)
         .overlay {
             if player.isSwitchingAudioQuality {
                 ProgressView("正在切换音源…")
-                    .padding(16)
+                    .tint(.white)
+                    .foregroundStyle(.white)
+                    .padding(14)
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
-        }
-        #if os(iOS)
-        .presentationDetents([.medium])
-        .presentationDragIndicator(.visible)
-        #else
-        .frame(minWidth: 380, idealWidth: 420)
-        #endif
-        .sheet(isPresented: $showAllSources) {
-            PlaybackSourcePicker(track: track)
-                .environmentObject(player)
-                .modifier(FollowsAppAppearance())
         }
         .task { await load() }
     }
@@ -811,27 +805,31 @@ struct QualityQuickPicker: View {
     private func tierRow(_ option: AudioQualityOption) -> some View {
         let current = currentQuality == option.quality
         return Button { choose(option.quality) } label: {
-            HStack(spacing: 14) {
+            HStack(spacing: 10) {
                 Text(option.quality.displayName)
                     .font(.subheadline.weight(current ? .semibold : .regular))
-                    .frame(width: 76, height: 34)
-                    .background(current ? Color.primary : Color.clear, in: Capsule())
-                    .foregroundStyle(current ? (colorScheme == .dark ? Color.black : Color.white) : Color.primary)
-                    .overlay(Capsule().strokeBorder(Color.secondary.opacity(0.45), lineWidth: 0.75))
+                    .lineLimit(1)
+                    .frame(width: 72, height: 30)
+                    .background(current ? Color.white : Color.clear, in: Capsule())
+                    .foregroundStyle(current ? Color.black : Color.white.opacity(0.9))
+                    .overlay(Capsule().strokeBorder(.white.opacity(0.35), lineWidth: 0.75))
                 Text(estimatedSize(option.quality))
-                    .foregroundStyle(.secondary)
+                    .font(.footnote)
+                    .foregroundStyle(.white.opacity(0.6))
                 Spacer()
                 if current {
-                    Image(systemName: "checkmark").font(.body.weight(.semibold))
+                    Image(systemName: "checkmark")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(.white)
                 }
             }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .disabled(!option.isPlayable && !current)
-        .opacity(option.isPlayable || current ? 1 : 0.4)
-        .padding(.horizontal, 20)
-        .padding(.vertical, 7)
+        .opacity(option.isPlayable || current ? 1 : 0.35)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 5)
         .accessibilityIdentifier("qualityQuickTier-\(option.quality.rawValue)")
     }
 
@@ -860,12 +858,25 @@ struct QualityQuickPicker: View {
             if let currentQuality, !loaded.contains(where: { $0.quality == currentQuality }) {
                 loaded.append(.init(quality: currentQuality, title: currentQuality.displayName))
             }
+            // Best tier first, as in the reference bubble.
             let order = AudioQuality.allCases
             options = loaded.sorted {
-                (order.firstIndex(of: $0.quality) ?? 0) < (order.firstIndex(of: $1.quality) ?? 0)
+                (order.firstIndex(of: $0.quality) ?? 0) > (order.firstIndex(of: $1.quality) ?? 0)
             }
         } catch {
             loadFailed = true
+        }
+    }
+
+    /// The bubble closes first; the full page is a sheet and cannot be
+    /// presented from inside the popover.
+    private func openAllSources() {
+        let track = track
+        dismiss()
+        MeteredDownloadCenter.shared.playbackSourceRequest = nil
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(350))
+            MeteredDownloadCenter.shared.playbackFullSourceRequest = DownloadSourceRequest(track: track)
         }
     }
 

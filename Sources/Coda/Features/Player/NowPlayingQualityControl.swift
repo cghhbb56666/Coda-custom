@@ -6,6 +6,7 @@ import SwiftUI
 /// song, the badge gives way to MeloX's 混音中 status pill.
 struct NowPlayingQualityControl: View {
     @EnvironmentObject private var player: PlayerService
+    @ObservedObject private var center = MeteredDownloadCenter.shared
     @ObservedObject private var autoMix = PlayerService.shared.autoMixStatus
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -52,6 +53,20 @@ struct NowPlayingQualityControl: View {
                 // Keep the trigger separate from the scrubber gesture.
                 qualityButton
                     .transition(.opacity.combined(with: .scale(scale: 0.92)))
+                    // The screenshot-style bubble: translucent, anchored to
+                    // the badge so it floats just above it (arrow at the
+                    // bottom), not a sheet. Both the badge and the scrubber
+                    // row's finger fallback open it through the centre.
+                    .popover(isPresented: Binding(
+                        get: { center.playbackSourceRequest != nil },
+                        set: { if !$0 { center.playbackSourceRequest = nil } }
+                    ), arrowEdge: .bottom) {
+                        if let request = center.playbackSourceRequest {
+                            QualityQuickPicker(track: request.track)
+                                .environmentObject(player)
+                                .modifier(QualityBubbleAdaptation())
+                        }
+                    }
             }
         }
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: autoMix.isActive)
@@ -114,6 +129,18 @@ struct NowPlayingQualityControl: View {
         .accessibilityValue(title)
         .accessibilityHint("打开音源优选，选择音质或音源")
         .accessibilityIdentifier("nowPlayingAudioQuality")
+    }
+}
+
+/// Keeps the quality bubble a popover in compact widths instead of
+/// adapting to a sheet on iPhone.
+private struct QualityBubbleAdaptation: ViewModifier {
+    func body(content: Content) -> some View {
+        #if os(iOS)
+        if #available(iOS 16.4, *) { content.presentationCompactAdaptation(.popover) } else { content }
+        #else
+        content
+        #endif
     }
 }
 
