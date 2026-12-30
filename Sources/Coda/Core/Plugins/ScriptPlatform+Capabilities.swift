@@ -260,21 +260,130 @@ extension ScriptPlatform: PlatformPlaylistReading, PlatformToplists, PlatformRec
     }
 
     func recommendedSongs() async throws -> [Track] {
+        // Huawei's own feed is one static classics pool, identical for its
+        // daily and its roaming; serve a taste-built list instead (below).
+        if let personalized = await huaweiPersonalizedFeed(.roaming) { return personalized }
+        return try await pluginRecommendedSongs()
+    }
+
+    func dailySongs() async throws -> [Track] {
+        if let personalized = await huaweiPersonalizedFeed(.daily) { return personalized }
+        if has("recommendations@1", "getDailySongs") {
+            return try tracks(try await checked("recommendations@1", "getDailySongs"))
+        }
+        return try await pluginRecommendedSongs()
+    }
+
+    func personalFM() async throws -> [Track] {
+        if let personalized = await huaweiPersonalizedFeed(.roaming) { return personalized }
+        return try tracks(try await checked("recommendations@1", "getPersonalFm"))
+    }
+
+    private func pluginRecommendedSongs() async throws -> [Track] {
         if has("recommendations@1", "getRecommendedSongs") {
             return try tracks(try await checked("recommendations@1", "getRecommendedSongs"))
         }
         return try tracks(try await checked("recommendations@1", "getDailySongs"))
     }
+}
 
-    func dailySongs() async throws -> [Track] {
-        if has("recommendations@1", "getDailySongs") {
-            return try tracks(try await checked("recommendations@1", "getDailySongs"))
-        }
-        return try await recommendedSongs()
+// MARK: - Huawei Music personalized daily / roaming
+//
+// Huawei's plugin feed has no personalization: its daily songs and its
+// roaming are the same static pool of old classics for every account.
+// Build the list in Coda instead, from the user's own listening: artists
+// weighted by recent plays, total listening and warm favorites, then
+// searched in Huawei's catalog for songs by those artists that the user
+// does not already know. Daily and roaming rotate the artist order
+// differently, so the two lists differ; both fall back to the plugin's
+// own feed when too little could be built.
+extension ScriptPlatform {
+    enum HuaweiFeedKind { case daily, roaming }
+
+    private var isHuaweiMusic: Bool {
+        provider.rawValue.contains("huawei")
+            || source.id.contains("huawei")
+            || descriptor.name.contains("华为")
     }
 
-    func personalFM() async throws -> [Track] {
-        try tracks(try await checked("recommendations@1", "getPersonalFm"))
+    @MainActor
+    private final class HuaweiFeedCache {
+        static let shared = HuaweiFeedCache()
+        var feeds: [String: [Track]] = [:]
+    }
+
+    func huaweiPersonalizedFeed(_ kind: HuaweiFeedKind) async -> [Track]? {
+        guard isHuaweiMusic, has("search@1", "searchSongs") else { return nil }
+        let day = Calendar.current.ordinality(of: .day, in: .year, for: Date()) ?? 0
+        let cacheKey = "\(provider.rawValue)|\(kind)|\(day)"
+        if let cached = HuaweiFeedCache.shared.feeds[cacheKey], !cached.isEmpty { return cached }
+
+        await LocalPlaybackHistory.shared.load()
+        await ListeningLog.shared.load()
+
+        var weights: [String: Double] = [:]
+        var displayNames: [String: String] = [:]
+        var knownSignatures = Set<String>()
+        func credit(_ track: Track, _ weight: Double) {
+            knownSignatures.insert(AggregateRoamingService.normalizedSignature(for: track))
+            for artist in track.artists where !artist.name.isEmpty {
+                let key = artist.name.lowercased()
+                weights[key, default: 0] += weight
+                displayNames[key] = artist.name
+            }
+        }
+        for (index, track) in LocalPlaybackHistory.shared.tracks.prefix(200).enumerated() {
+            credit(track, 3.0 / (1.0 + Double(index) / 20.0))
+        }
+        let listening = ListeningLog.shared
+        for event in listening.events where event.countsAsPlay {
+            if let track = listening.tracks[event.trackID] {
+                credit(track, 1.0 + min(event.seconds, 300) / 300)
+            }
+        }
+        for track in AllPlatformFavoritesStore.shared.tracks.prefix(300) { credit(track, 2) }
+        for other in PlatformRegistry.providers {
+            for track in AggregateHomeModel.shared.home(of: other)?.suggestions.likedTracks ?? [] {
+                credit(track, 2)
+            }
+        }
+        guard !weights.isEmpty else { return nil }
+
+        let ranked = weights.sorted { $0.value > $1.value }.prefix(24).map(\.key)
+        guard ranked.count >= 3 else { return nil }
+        // Daily and roaming start from different artists, and both move on
+        // each day, so neither list is the other's copy.
+        let shift = (day * 7 + (kind == .daily ? 0 : 11)) % ranked.count
+        let artists = Array((Array(ranked[shift...]) + Array(ranked[..<shift])).prefix(10))
+
+        var buckets: [[Track]] = []
+        for key in artists {
+            guard let name = displayNames[key],
+                  let page = try? await search(name, kind: .songs, limit: 12, offset: 0),
+                  let songs = page.songs else { continue }
+            let fresh = songs.filter { track in
+                (track.durationMS == 0 || track.durationMS > 60_000)
+                    && !knownSignatures.contains(AggregateRoamingService.normalizedSignature(for: track))
+                    && track.artists.contains { $0.name.lowercased().contains(key) || key.contains($0.name.lowercased()) }
+            }
+            if !fresh.isEmpty { buckets.append(Array(fresh.prefix(6))) }
+        }
+
+        var result: [Track] = []
+        var seenIDs = Set<Int>()
+        var seenSignatures = Set<String>()
+        for row in 0..<(buckets.map(\.count).max() ?? 0) where result.count < 30 {
+            for bucket in buckets where row < bucket.count && result.count < 30 {
+                let track = bucket[row]
+                let signature = AggregateRoamingService.normalizedSignature(for: track)
+                guard seenIDs.insert(track.id).inserted,
+                      seenSignatures.insert(signature).inserted else { continue }
+                result.append(track)
+            }
+        }
+        guard result.count >= 10 else { return nil }
+        HuaweiFeedCache.shared.feeds[cacheKey] = result
+        return result
     }
 }
 

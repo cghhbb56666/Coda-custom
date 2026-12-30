@@ -454,6 +454,10 @@ final class ToastCenter: ObservableObject {
 
     func show(_ message: String) {
         RunLog.info(.notice, message)
+        // Rate-limit notices from a platform plugin (Apple's, mostly) pop up
+        // over unrelated pages while background matching retries; the user
+        // asked for that popup gone. Log it, never display it.
+        if message.contains("限流") || message.contains("请求过于频繁") { return }
         current = Toast(message: message)
         dismissTask?.cancel()
         dismissTask = Task {
