@@ -164,12 +164,21 @@ final class QishuiQueueContinuation {
                     guard case .scene(let scene) = state.kind else { return false }
                     return scene.mode == "default" || scene.title.contains("默认")
                 }()
+                func isDouyinScene(_ scene: QishuiListeningScene) -> Bool {
+                    scene.mode.contains("douyin_roam") || scene.title.contains("抖音漫游")
+                }
+                let isDouyinFeed: Bool = {
+                    guard case .scene(let scene) = state.kind else { return false }
+                    return isDouyinScene(scene)
+                }()
                 var state = state
                 var excluding = ids
                 var seen = Set<Int>()
                 var collected: [Track] = []
-                let primaryTarget = isDefaultScene ? 20 : 40
-                for _ in 0..<(isDefaultScene ? 4 : 8) {
+                // 抖音漫游 on its own also pages deeper: its pool felt
+                // scarce at the named-mode depth.
+                let primaryTarget = isDefaultScene ? 20 : (isDouyinFeed ? 60 : 40)
+                for _ in 0..<(isDefaultScene ? 4 : (isDouyinFeed ? 12 : 8)) {
                     let page = try await MusicProviderContext.scope(.qishui) {
                         try await feed.continueQishuiFeed(state, excluding: excluding, played: played)
                     }
@@ -192,41 +201,67 @@ final class QishuiQueueContinuation {
                         }) ?? []
                         cachedScenes = QishuiListeningScene.kept(loaded)
                     }
+                    var douyinTracks: [Track] = []
                     var merged: [[Track]] = []
                     var total = collected.count
-                    for scene in cachedScenes where scene.mode != "default" && !scene.title.contains("默认") {
-                        if total >= 60 { break }
-                        let sceneState = QishuiFeedState(
+                    // 抖音漫游 is fetched FIRST and paged deeper. It used
+                    // to sit last in kept order behind a total>=60 break,
+                    // so the earlier modes filled the batch and Douyin
+                    // songs often never made it in at all.
+                    let extraScenes = cachedScenes.filter {
+                        $0.mode != "default" && !$0.title.contains("默认")
+                    }
+                    let orderedScenes = extraScenes.filter(isDouyinScene)
+                        + extraScenes.filter { !isDouyinScene($0) }
+                    for scene in orderedScenes {
+                        let douyin = isDouyinScene(scene)
+                        if !douyin && total >= 70 { break }
+                        var sceneState = QishuiFeedState(
                             kind: .scene(scene),
                             startedAt: Int64(Date().timeIntervalSince1970))
-                        // A mode that fails to load must not sink the batch.
-                        guard let page = try? await MusicProviderContext.scope(.qishui, { () async throws -> QishuiFeedPage in
-                            try await feed.continueQishuiFeed(sceneState, excluding: excluding, played: played)
-                        }) else { continue }
-                        try Task.checkCancellation()
-                        for song in page.songs {
-                            let id = song.qishui?.trackID ?? song.platformHandle
-                            if !id.isEmpty { excluding.insert(id) }
+                        var sceneTracks: [Track] = []
+                        for _ in 0..<(douyin ? 4 : 1) {
+                            let requestState = sceneState
+                            // A mode that fails to load must not sink the batch.
+                            guard let page = try? await MusicProviderContext.scope(.qishui, { () async throws -> QishuiFeedPage in
+                                try await feed.continueQishuiFeed(requestState, excluding: excluding, played: played)
+                            }) else { break }
+                            try Task.checkCancellation()
+                            sceneState = page.state
+                            for song in page.songs {
+                                let id = song.qishui?.trackID ?? song.platformHandle
+                                if !id.isEmpty { excluding.insert(id) }
+                            }
+                            let tracks = (try? PlatformCatalogStore.shared.tracks(page.songs))?
+                                .filteringEnglishSongs()
+                                .filter { seen.insert($0.id).inserted } ?? []
+                            sceneTracks.append(contentsOf: tracks)
+                            if page.songs.isEmpty || !sceneState.hasMore { break }
+                            if douyin && sceneTracks.count >= 20 { break }
                         }
-                        let tracks = (try? PlatformCatalogStore.shared.tracks(page.songs))?
-                            .filteringEnglishSongs()
-                            .filter { seen.insert($0.id).inserted } ?? []
-                        if !tracks.isEmpty {
-                            merged.append(tracks)
-                            total += tracks.count
+                        if !sceneTracks.isEmpty {
+                            if douyin { douyinTracks = sceneTracks } else { merged.append(sceneTracks) }
+                            total += sceneTracks.count
                         }
                     }
-                    if !merged.isEmpty {
-                        // Three from the default stream, then one from the
-                        // next mode in rotation, so the extra variety is
-                        // spread through the queue rather than tacked on.
+                    if !douyinTracks.isEmpty || !merged.isEmpty {
+                        // Two from the default stream, one Douyin song,
+                        // then one from the next other mode in rotation,
+                        // so Douyin songs are a steady share of the queue
+                        // instead of a rarity.
                         var primary = collected[...]
+                        var douyin = douyinTracks[...]
                         var queues = merged.map { $0[...] }
                         var mixed: [Track] = []
                         var rotation = 0
-                        while !primary.isEmpty || queues.contains(where: { !$0.isEmpty }) {
-                            mixed.append(contentsOf: primary.prefix(3))
-                            primary = primary.dropFirst(3)
+                        while !primary.isEmpty || !douyin.isEmpty
+                                || queues.contains(where: { !$0.isEmpty }) {
+                            mixed.append(contentsOf: primary.prefix(2))
+                            primary = primary.dropFirst(2)
+                            if let next = douyin.first {
+                                mixed.append(next)
+                                douyin = douyin.dropFirst()
+                            }
                             for _ in queues.indices {
                                 let index = rotation % queues.count
                                 rotation += 1
