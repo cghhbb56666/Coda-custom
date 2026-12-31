@@ -116,6 +116,9 @@ protocol PlatformQishuiFeed: MusicPlatform {
 final class QishuiQueueContinuation {
     private var task: Task<Void, Never>?
     private var history: [QishuiPlayedMedia] = []
+    /// The kept listening modes, fetched once and reused to widen the
+    /// default recommendation pool (see `load`).
+    private var cachedScenes: [QishuiListeningScene] = []
 
     func cancel() {
         task?.cancel()
@@ -152,11 +155,21 @@ final class QishuiQueueContinuation {
                 // One page is often only a handful of songs, and filtering
                 // likely-English songs shrinks it further, so keep paging
                 // (following the feed cursor) until the batch is usable.
+                // A named mode （失恋必听 / 深夜 emo / …) stays pure and just
+                // pages deeper; the default recommendation （汽水推荐） also
+                // merges one page from every other kept mode, deduped and
+                // interleaved, so its pool is as varied as the official
+                // app's feed instead of a single narrow stream.
+                let isDefaultScene: Bool = {
+                    guard case .scene(let scene) = state.kind else { return false }
+                    return scene.mode == "default" || scene.title.contains("默认")
+                }()
                 var state = state
                 var excluding = ids
                 var seen = Set<Int>()
                 var collected: [Track] = []
-                for _ in 0..<4 {
+                let primaryTarget = isDefaultScene ? 20 : 40
+                for _ in 0..<(isDefaultScene ? 4 : 8) {
                     let page = try await MusicProviderContext.scope(.qishui) {
                         try await feed.continueQishuiFeed(state, excluding: excluding, played: played)
                     }
@@ -170,7 +183,62 @@ final class QishuiQueueContinuation {
                         .filteringEnglishSongs()
                         .filter { seen.insert($0.id).inserted }
                     collected.append(contentsOf: tracks)
-                    if collected.count >= 20 || !state.hasMore || page.songs.isEmpty { break }
+                    if collected.count >= primaryTarget || !state.hasMore || page.songs.isEmpty { break }
+                }
+                if isDefaultScene {
+                    if cachedScenes.isEmpty {
+                        let loaded = (try? await MusicProviderContext.scope(.qishui) {
+                            try await feed.listeningScenes()
+                        }) ?? []
+                        cachedScenes = QishuiListeningScene.kept(loaded)
+                    }
+                    var merged: [[Track]] = []
+                    var total = collected.count
+                    for scene in cachedScenes where scene.mode != "default" && !scene.title.contains("默认") {
+                        if total >= 60 { break }
+                        let sceneState = QishuiFeedState(
+                            kind: .scene(scene),
+                            startedAt: Int64(Date().timeIntervalSince1970))
+                        // A mode that fails to load must not sink the batch.
+                        guard let page = try? await MusicProviderContext.scope(.qishui, { () async throws -> QishuiFeedPage in
+                            try await feed.continueQishuiFeed(sceneState, excluding: excluding, played: played)
+                        }) else { continue }
+                        try Task.checkCancellation()
+                        for song in page.songs {
+                            let id = song.qishui?.trackID ?? song.platformHandle
+                            if !id.isEmpty { excluding.insert(id) }
+                        }
+                        let tracks = (try? PlatformCatalogStore.shared.tracks(page.songs))?
+                            .filteringEnglishSongs()
+                            .filter { seen.insert($0.id).inserted } ?? []
+                        if !tracks.isEmpty {
+                            merged.append(tracks)
+                            total += tracks.count
+                        }
+                    }
+                    if !merged.isEmpty {
+                        // Three from the default stream, then one from the
+                        // next mode in rotation, so the extra variety is
+                        // spread through the queue rather than tacked on.
+                        var primary = collected[...]
+                        var queues = merged.map { $0[...] }
+                        var mixed: [Track] = []
+                        var rotation = 0
+                        while !primary.isEmpty || queues.contains(where: { !$0.isEmpty }) {
+                            mixed.append(contentsOf: primary.prefix(3))
+                            primary = primary.dropFirst(3)
+                            for _ in queues.indices {
+                                let index = rotation % queues.count
+                                rotation += 1
+                                if let next = queues[index].first {
+                                    mixed.append(next)
+                                    queues[index] = queues[index].dropFirst()
+                                    break
+                                }
+                            }
+                        }
+                        collected = mixed
+                    }
                 }
                 completion(.success((collected, state)))
             } catch {
